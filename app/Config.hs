@@ -178,12 +178,17 @@ instance FromJSON Config where
         mopidyWeb <- mopidy .:? "http" .!= 6680
         mopidyQueue <- mopidy .:? "queue" .!= svQueue (cfgMopidy d)
         mopidyGoodies <- mopidy .:? "goodies" .!= svGoodies (cfgMopidy d)
-        -- "off", "vu" or "spectrum"; true, as it was before, is the VU meter.
-        mopidyMeter <- mopidy .:? "levels" .!= Bool False
-        mopidyLevels <- case mopidyMeter of
-            Bool on -> pure (if on then "vu" else "off")
-            String t | t `elem` ["off", "vu", "spectrum"] -> pure t
-            _ -> fail "mopidy.levels is \"off\", \"vu\" or \"spectrum\""
+        -- The port of a mopivu, like mpd.levels. Before it was "off", "vu" or
+        -- "spectrum" (or true, for the VU meter), from the feed of
+        -- mopidy-goodies: those now mean a mopivu on its usual port.
+        mopidyMeter <- mopidy .:? "levels" .!= Number 0
+        (mopidyLevels, mopidyWas) <- case mopidyMeter of
+            Number n -> pure (round n :: Int, "vu")
+            Bool on -> pure (if on then 6601 else 0, "vu")
+            String "off" -> pure (0, "vu")
+            String t | t `elem` ["vu", "spectrum"] -> pure (6601, t)
+            _ -> fail "mopidy.levels is the port of a mopivu, or 0 for no meter"
+        mopidySpectrum <- mopidy .:? "meter" .!= (mopidyWas :: Text)
         messages <- journal .:? "rows" .!= cfgJournalRows d
         pure
             Config
@@ -205,7 +210,7 @@ instance FromJSON Config where
                 , cfgProcessRows = clamp 1 10 rows
                 , cfgJournalRows = clamp 1 8 messages
                 , cfgMpd = Server mpdHost (clamp 1 65535 mpdPort) Nothing (clamp 1 10 mpdQueue) (if mpdLevels > 0 then Just (clamp 1 65535 mpdLevels) else Nothing) (mpdMeter == "spectrum") False
-                , cfgMopidy = Server mopidyHost (clamp 1 65535 mopidyPort) (Just (clamp 1 65535 mopidyWeb)) (clamp 1 10 mopidyQueue) (if mopidyLevels /= ("off" :: Text) then Just (clamp 1 65535 mopidyWeb) else Nothing) (mopidyLevels == "spectrum") mopidyGoodies
+                , cfgMopidy = Server mopidyHost (clamp 1 65535 mopidyPort) (Just (clamp 1 65535 mopidyWeb)) (clamp 1 10 mopidyQueue) (if mopidyLevels > 0 then Just (clamp 1 65535 mopidyLevels) else Nothing) (mopidySpectrum == "spectrum") mopidyGoodies
                 }
       where
         d = defaultConfig
@@ -259,7 +264,7 @@ encodeConfig cfg = "{\n" <> BL.intercalate ",\n" (map field [f | f@(_, v) <- fie
         , ("mpd", object ["host" .= svHost (cfgMpd cfg), "port" .= svPort (cfgMpd cfg), "queue" .= svQueue (cfgMpd cfg), "levels" .= maybe 0 id (svLevels (cfgMpd cfg)), "meter" .= (if svSpectrum (cfgMpd cfg) then "spectrum" else "vu" :: Text)])
         ,
             ( "mopidy"
-            , object ["host" .= svHost (cfgMopidy cfg), "port" .= svPort (cfgMopidy cfg), "http" .= svHttp (cfgMopidy cfg), "queue" .= svQueue (cfgMopidy cfg), "goodies" .= svGoodies (cfgMopidy cfg), "levels" .= (case (svLevels (cfgMopidy cfg), svSpectrum (cfgMopidy cfg)) of (Nothing, _) -> "off"; (_, True) -> "spectrum"; _ -> "vu" :: Text)]
+            , object ["host" .= svHost (cfgMopidy cfg), "port" .= svPort (cfgMopidy cfg), "http" .= svHttp (cfgMopidy cfg), "queue" .= svQueue (cfgMopidy cfg), "goodies" .= svGoodies (cfgMopidy cfg), "levels" .= maybe 0 id (svLevels (cfgMopidy cfg)), "meter" .= (if svSpectrum (cfgMopidy cfg) then "spectrum" else "vu" :: Text)]
             )
         ]
 

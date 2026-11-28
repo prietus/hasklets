@@ -24,13 +24,11 @@ import Control.Monad (filterM, forM_, forever, unless, void, when, zipWithM_)
 import Data.Aeson (Value (..), decodeStrict, encode, object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
-import Data.Bits (shiftL, testBit, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isAlphaNum, toUpper)
-import Data.Complex (Complex (..), cis, magnitude)
 import Data.Foldable (toList)
 import Data.List (find)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
@@ -61,11 +59,12 @@ data Server = Server
     -- ^ Songs of the queue to list after the one playing, at least.
     , svLevels :: Maybe Int
     -- ^ The port of an mpdvu (https://github.com/prietus/mpdvu) next to the
-    -- server, which says how loud each channel is; 'Nothing' for no meter.
+    -- server, or of a mopivu next to a Mopidy, which says how loud each
+    -- channel is; 'Nothing' for no meter.
     , svSpectrum :: Bool
     -- ^ Whether the meter is a spectrum, a bar for each band of frequencies,
-    -- instead of the level of each channel. For an MPD it takes an mpdvu
-    -- that sends the bands (0.2.0).
+    -- instead of the level of each channel. It takes an mpdvu that sends
+    -- the bands (0.2.0).
     , svGoodies :: Bool
     -- ^ Whether to use mopidy-goodies (https://github.com/prietus/mopidy-goodies)
     -- where the Mopidy server has it: it knows what really reaches the DAC
@@ -569,84 +568,15 @@ type Levels = [(Double, Double)]
 times a second, with needles that fall little by little instead of jumping
 down. An empty list means there is nothing to show.
 
-For an MPD they come from an mpdvu on the server, already worked out. For a
-Mopidy they are worked out here, from the audio that the visualizer feed of
-mopidy-goodies sends over a WebSocket on the port of its web API.
+They come already worked out from a program next to the server, asked over
+UDP: an mpdvu for an MPD and a mopivu for a Mopidy, which speak the same.
 -}
 levelsLoop :: Server -> Int -> (Levels -> IO ()) -> IO ()
 levelsLoop sv port publish = forever $ do
-    _ <- try (if isJust (svHttp sv) then feed else session) :: IO (Either SomeException ())
+    _ <- try session :: IO (Either SomeException ())
     publish []
     threadDelay 5000000
   where
-    -- The WebSocket of mopidy-goodies: an HTTP request that is answered
-    -- with "101", and from then on messages, each with a short header.
-    feed = do
-        client <- Gio.socketClientNew
-        Gio.socketClientSetTimeout client 8
-        conn <- Gio.socketClientConnectToHost client (svHost sv) (fromIntegral port) noCancel
-        input <- Gio.iOStreamGetInputStream conn >>= Gio.dataInputStreamNew
-        output <- Gio.iOStreamGetOutputStream conn
-        let c = Conn conn input output
-            shake = do
-                say c . BC.pack $
-                    "GET /goodies/audio/visualizer HTTP/1.1\r\nHost: "
-                        <> T.unpack (svHost sv)
-                        <> ":"
-                        <> show port
-                        <> "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: aGFza2xldHMtdnVtZXRlcg==\r\nSec-WebSocket-Version: 13\r\n\r"
-                answer <- line c
-                unless (" 101" `BS.isInfixOf` answer) (throwIO (userError "no visualizer feed"))
-                headers
-            headers = do
-                l <- line c
-                unless (BS.null (BC.filter (/= '\r') l)) headers
-        (shake >> messages c BS.empty [] []) `finally` close c
-    -- pending: audio not metered yet. heard: the last samples, for the spectrum.
-    messages c pending shown heard = do
-        header <- readExactly c 2
-        let kind = BS.index header 0 .&. 0x0f
-            short = fromIntegral (BS.index header 1 .&. 0x7f) :: Int
-            number = BS.foldl' (\n b -> n `shiftL` 8 .|. fromIntegral b) (0 :: Int)
-        size <- case short of
-            126 -> number <$> readExactly c 2
-            127 -> number <$> readExactly c 8
-            n -> pure n
-        when (size > 4000000) (throwIO (userError "a message too large"))
-        -- A server does not mask what it sends, but the header says.
-        _ <- if testBit (BS.index header 1) 7 then readExactly c 4 else pure BS.empty
-        payload <- readExactly c size
-        case kind of
-            -- Audio: signed 16 bits, little endian, two channels at 44.1 kHz.
-            2 -> do
-                (rest, shown', heard') <- meter (pending <> payload) shown heard
-                messages c rest shown' heard'
-            8 -> pure ()
-            -- A ping is answered with the same bytes (masked with zeros,
-            -- which leaves them as they are).
-            9 -> do
-                let Conn _ _ output = c
-                void (Gio.outputStreamWriteAll output (BS.pack [0x8a, 0x80 .|. fromIntegral (min 125 size), 0, 0, 0, 0] <> BS.take 125 payload) noCancel)
-                messages c pending shown heard
-            _ -> messages c pending shown heard
-    -- A level for every 40 ms of audio there is; what is left over waits
-    -- for the next message.
-    meter audio shown heard
-        | BS.length audio < window = pure (audio, shown, heard)
-        | otherwise = do
-            let piece = BS.take window audio
-                -- The spectrum looks at more audio than one step brings.
-                heard' = if svSpectrum sv then lastN spectrumWindow (heard <> pcmMono piece) else []
-                fresh
-                    | not (svSpectrum sv) = pcmLevels piece
-                    | length heard' == spectrumWindow = spectrumBands heard'
-                    | otherwise = []
-                shown' = settle shown fresh
-            when (shown' /= shown) (publish shown')
-            -- The samples too, so they do not hold on to the audio they are from.
-            foldr seq () heard' `seq` meter (BS.copy (BS.drop window audio)) shown' heard'
-    lastN n xs = drop (length xs - n) xs
-    window = 1764 * 4
     session = do
         resolver <- Gio.resolverGetDefault
         found <- Gio.resolverLookupByName resolver (svHost sv) noCancel
@@ -689,67 +619,9 @@ levelsLoop sv port publish = forever $ do
     fall (peak0, rms0) (peak, rms) = (max peak (peak0 - 0.012), max rms (rms0 * 0.82))
     worked levels = foldr (\(a, b) rest -> a `seq` b `seq` rest) () levels `seq` levels
 
--- | Peak and RMS of the two channels of a piece of audio: signed 16 bits,
--- little endian, left and right in turn.
-pcmLevels :: ByteString -> Levels
-pcmLevels audio = [channel 0, channel 2]
-  where
-    frames = BS.length audio `div` 4
-    sample at =
-        let v = fromIntegral (BS.index audio at) + 256 * fromIntegral (BS.index audio (at + 1)) :: Int
-         in fromIntegral (if v >= 32768 then v - 65536 else v) / 32768 :: Double
-    channel offset =
-        let values = [sample (4 * i + offset) | i <- [0 .. frames - 1]]
-         in (maximum (0 : map abs values), sqrt (sum (map (\v -> v * v) values) / fromIntegral (max 1 frames)))
-
--- | The two channels of a piece of that audio mixed into one, from -1 to 1.
-pcmMono :: ByteString -> [Double]
-pcmMono audio = [(sample (4 * i) + sample (4 * i + 2)) / 2 | i <- [0 .. BS.length audio `div` 4 - 1]]
-  where
-    sample at =
-        let v = fromIntegral (BS.index audio at) + 256 * fromIntegral (BS.index audio (at + 1)) :: Int
-         in fromIntegral (if v >= 32768 then v - 65536 else v) / 32768
-
--- | Samples the spectrum is worked out from: a power of two, some 46 ms.
-spectrumWindow :: Int
-spectrumWindow = 2048
-
 -- | Bars of the spectrum.
 spectrumBars :: Int
 spectrumBars = 28
-
-{- | How loud each band of frequencies is in that many samples at 44.1 kHz,
-from 0 to 1 on a scale of decibels: bands as wide as each other to the ear,
-from 45 Hz to 16 kHz. Each comes twice, to be read like a level (the first
-is held a little as a peak).
--}
-spectrumBands :: [Double] -> Levels
-spectrumBands samples = [(v, v) | v <- map band [0 .. spectrumBars - 1]]
-  where
-    n = spectrumWindow
-    -- The ends are faded out, so the cut does not sound like a click.
-    faded = [x * (0.5 - 0.5 * cos (2 * pi * fromIntegral i / fromIntegral (n - 1))) :+ 0 | (i, x) <- zip [0 :: Int ..] samples]
-    -- How loud a tone at each frequency is, from 0 to 1.
-    loud = map ((* (4 / fromIntegral n)) . magnitude) (take (n `div` 2) (fft faded))
-    hz = 44100 / fromIntegral n :: Double
-    edge j = 45 * (16000 / 45) ** (fromIntegral j / fromIntegral spectrumBars) :: Double
-    band j =
-        let lo = max 1 (floor (edge j / hz)) :: Int
-            hi = max (lo + 1) (floor (edge (j + 1) / hz))
-            top = maximum (1e-7 : take (hi - lo) (drop lo loud))
-         in -- From -54 dB at the bottom to -6 dB at the top.
-            max 0 (min 1 ((20 * logBase 10 top + 54) / 48))
-
--- | The frequencies in a number of samples that is a power of two.
-fft :: [Complex Double] -> [Complex Double]
-fft [x] = [x]
-fft xs = zipWith (+) evens turned <> zipWith (-) evens turned
-  where
-    n = length xs
-    (evens, odds) = (fft (every xs), fft (every (drop 1 xs)))
-    every (a : rest) = a : every (drop 1 rest)
-    every [] = []
-    turned = [cis (-2 * pi * fromIntegral k / fromIntegral n) * o | (k, o) <- zip [0 :: Int ..] odds]
 
 -- Drawing -------------------------------------------------------------------
 

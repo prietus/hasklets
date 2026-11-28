@@ -180,13 +180,12 @@ settingsWindow app = do
     Gtk.widgetSetHalign mopidyGoodies Gtk.AlignStart
     Gtk.widgetSetTooltipText mopidyGoodies (Just "The signal path to the DAC and the pressing of the album, where the server has mopidy-goodies")
     gridRow mgrid 8 "Mopidy: use mopidy-goodies if present" mopidyGoodies
-    mopidyLevels <- Gtk.dropDownNewFromStrings ["Off", "VU meter", "Spectrum"]
-    Gtk.dropDownSetSelected mopidyLevels $ case (svLevels (cfgMopidy cfg), svSpectrum (cfgMopidy cfg)) of
-        (Nothing, _) -> 0
-        (_, False) -> 1
-        (_, True) -> 2
-    Gtk.widgetSetTooltipText mopidyLevels (Just "From the visualizer feed of mopidy-goodies: the audio comes over the network and the levels are worked out here")
-    gridRow mgrid 9 "Mopidy: meter (mopidy-goodies)" mopidyLevels
+    mopidyLevels <- spin 0 65535 1 0 (maybe 0 fromIntegral (svLevels (cfgMopidy cfg)))
+    Gtk.widgetSetTooltipText mopidyLevels (Just "The port of a mopivu running next to Mopidy; 0 for no VU meter")
+    gridRow mgrid 9 "Mopidy: meter port (mopivu, 0 = off)" mopidyLevels
+    mopidyMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Spectrum"]
+    Gtk.dropDownSetSelected mopidyMeter (if svSpectrum (cfgMopidy cfg) then 1 else 0)
+    gridRow mgrid 11 "Mopidy: meter" mopidyMeter
 
     -- Calendars. The accounts go to their own file, not to the configuration.
     heading root "Calendars"
@@ -275,7 +274,8 @@ settingsWindow app = do
         mpdMeterV <- Gtk.dropDownGetSelected mpdMeter
         mopidyQueueV <- Gtk.spinButtonGetValue mopidyQueue
         mopidyGoodiesV <- Gtk.switchGetActive mopidyGoodies
-        mopidyLevelsV <- Gtk.dropDownGetSelected mopidyLevels
+        mopidyLevelsV <- round <$> Gtk.spinButtonGetValue mopidyLevels
+        mopidyMeterV <- Gtk.dropDownGetSelected mopidyMeter
         sourceIx <- Gtk.dropDownGetSelected provider'
         rainV <- Gtk.switchGetActive rain
         serverV <- T.strip <$> Gtk.editableGetText server
@@ -299,7 +299,7 @@ settingsWindow app = do
                     , cfgProcessRows = round rowsV
                     , cfgJournalRows = round messagesV
                     , cfgMpd = Server mpdHostV (round mpdPortV) Nothing (round mpdQueueV) (if mpdLevelsV > 0 then Just mpdLevelsV else Nothing) (mpdMeterV == 1) False
-                    , cfgMopidy = Server mopidyHostV (round mopidyPortV) (Just (round mopidyWebV)) (round mopidyQueueV) (if mopidyLevelsV > 0 then Just (round mopidyWebV) else Nothing) (mopidyLevelsV == 2) mopidyGoodiesV
+                    , cfgMopidy = Server mopidyHostV (round mopidyPortV) (Just (round mopidyWebV)) (round mopidyQueueV) (if mopidyLevelsV > 0 then Just mopidyLevelsV else Nothing) (mopidyMeterV == 1) mopidyGoodiesV
                     }
         saved <- try $ do
             saveConfig new
