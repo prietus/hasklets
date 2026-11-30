@@ -10,6 +10,7 @@ module Theme
     , themes
     , defaultTheme
     , themeNamed
+    , hex
     ) where
 
 import Data.List (find)

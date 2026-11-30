@@ -14,6 +14,7 @@ import Data.GI.Base (touchManagedPtr)
 import Data.IORef
 import Data.Sequence (Seq, (|>))
 import Data.Sequence qualified as Seq
+import Data.Text qualified as T
 import GI.Cairo qualified as GICairo
 import GI.Cairo.Render (Render)
 import GI.Cairo.Render qualified as Cairo
@@ -435,7 +436,10 @@ addWidget sh cfg desk host threads box kind = case kind of
                 pure False
   where
     -- The cards as opaque as the configuration says, if it does.
-    th = let t = cfgTheme cfg in maybe t (\a -> t{cardFill = (fst (cardFill t), a)}) (cfgOpacity cfg)
+    th =
+        let t = cfgTheme cfg
+            t' = maybe t (\a -> t{cardFill = (fst (cardFill t), a)}) (cfgOpacity cfg)
+         in maybe t' (\a -> t'{accentColor = hex (T.unpack a)}) (cfgAccent cfg)
     k = cfgScale cfg
     canvas = scaledCanvas desk host cfg kind
     -- The grid of card heights depends on the space between cards.

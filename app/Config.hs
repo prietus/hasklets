@@ -17,6 +17,7 @@ import Control.Exception (IOException, try)
 import Data.Aeson
 import Data.Aeson.Types (Parser)
 import Data.ByteString qualified as BS
+import Data.Char (isHexDigit)
 import Data.ByteString.Lazy qualified as BL
 import Data.List (find, nub)
 import Data.Map.Strict qualified as Map
@@ -91,6 +92,9 @@ data Config = Config
     , cfgOpacity :: Maybe Double
     -- ^ How opaque the cards are, 0 to 1, in place of the theme's own value:
     -- lower it for glass cards on a compositor that blurs what is behind.
+    , cfgAccent :: Maybe Text
+    -- ^ A colour, @"#rrggbb"@, in place of the theme's accent (charts and
+    -- their values), to match the rest of the desktop.
     , cfgMargin :: Int
     -- ^ Distance from the screen edges.
     , cfgGap :: Int
@@ -119,7 +123,7 @@ instance Eq Config where
       where
         -- In whatever order they were dragged.
         positions c = Map.fromList [(widgetId k, at) | (k, at) <- cfgPositions c]
-        key c = (themeId (cfgTheme c), (cfgScale c, cfgOpacity c), cfgCorner c, cfgMargin c, cfgGap c, cfgColumns c, positions c, cfgWeatherSource c, cfgRain c, cfgPlace c, cfgProcessRows c, cfgJournalRows c, cfgMpd c, cfgMopidy c)
+        key c = (themeId (cfgTheme c), (cfgScale c, cfgOpacity c, cfgAccent c), cfgCorner c, cfgMargin c, cfgGap c, cfgColumns c, positions c, cfgWeatherSource c, cfgRain c, cfgPlace c, cfgProcessRows c, cfgJournalRows c, cfgMpd c, cfgMopidy c)
 
 defaultConfig :: Config
 defaultConfig =
@@ -127,6 +131,7 @@ defaultConfig =
         { cfgTheme = defaultTheme
         , cfgScale = 1
         , cfgOpacity = Nothing
+        , cfgAccent = Nothing
         , cfgCorner = TopLeft
         , cfgMargin = 24
         , cfgGap = 14
@@ -147,6 +152,7 @@ instance FromJSON Config where
         theme <- o .:? "theme" >>= maybe (pure (cfgTheme d)) parseTheme
         size <- o .:? "scale" .!= cfgScale d
         opacity <- o .:? "opacity"
+        accent <- o .:? "accent" >>= traverse parseAccent
         corner <- o .:? "corner" >>= maybe (pure (cfgCorner d)) parseCorner
         margin <- o .:? "margin" .!= cfgMargin d
         gap <- o .:? "gap" .!= cfgGap d
@@ -195,6 +201,7 @@ instance FromJSON Config where
                 { cfgTheme = theme
                 , cfgScale = clamp 0.5 3 size
                 , cfgOpacity = clamp 0 1 <$> opacity
+                , cfgAccent = accent
                 , cfgCorner = corner
                 , cfgMargin = clamp 0 500 margin
                 , cfgGap = clamp 0 200 gap
@@ -222,6 +229,11 @@ parseTheme t =
   where
     names = T.unpack (T.intercalate ", " (map themeId themes))
 
+parseAccent :: Text -> Parser Text
+parseAccent t
+    | Just digits <- T.stripPrefix "#" t, T.length digits == 6, T.all isHexDigit digits = pure t
+    | otherwise = fail ("accent: " <> T.unpack t <> " is not a colour like #cba6f7")
+
 parseCorner :: Text -> Parser Corner
 parseCorner t =
     maybe (fail ("unknown corner: " <> T.unpack t)) pure $
@@ -245,6 +257,7 @@ encodeConfig cfg = "{\n" <> BL.intercalate ",\n" (map field [f | f@(_, v) <- fie
         [ ("theme", toJSON (themeId (cfgTheme cfg)))
         , ("scale", toJSON (cfgScale cfg))
         , ("opacity", toJSON (cfgOpacity cfg))
+        , ("accent", toJSON (cfgAccent cfg))
         , ("corner", toJSON (cornerId (cfgCorner cfg)))
         , ("margin", toJSON (cfgMargin cfg))
         , ("gap", toJSON (cfgGap cfg))
