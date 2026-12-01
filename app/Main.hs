@@ -275,7 +275,7 @@ build app win layered sh current cfg = do
     columns <- Gtk.boxNew Gtk.OrientationHorizontal gap
     Gtk.windowSetChild win (Just columns)
     threads <- newIORef []
-    desk <- Desk app layered <$> newIORef [] <*> newIORef (const (pure ())) <*> newIORef True
+    desk <- Desk app layered (modifyIORef current) <$> newIORef [] <*> newIORef (const (pure ())) <*> newIORef True
     let margin = fromIntegral (cfgMargin cfg)
     cols <- forM (if layered then [] else inColumns) $ \kinds -> do
         col <- Gtk.boxNew Gtk.OrientationVertical gap
@@ -449,25 +449,43 @@ addWidget sh cfg desk host threads box kind = case kind of
     musicCard name server state change = do
         let order o = readIORef state >>= \playing -> void (forkIO (mpdSend server playing o))
         levels <- newIORef []
-        area <- canvas box (mpdSize gap server) (renderMpd th gap server name <$> readIORef levels <*> readIORef state)
+        -- The meter is changed with a click, without building the card again.
+        shown <- newIORef server
+        area <- canvas box (mpdSize gap server) (renderMpd th gap <$> readIORef shown <*> pure name <*> readIORef levels <*> readIORef state)
         -- The meters move many times a second, when there is an mpdvu to ask.
-        forM_ (svLevels server) $ \port ->
-            background . levelsLoop server port $ \now -> do
-                writeIORef levels now
-                redrawLater area
+        -- Each kind asks in its own way: the one before is left to stop by
+        -- itself, and what it may still say is not listened to.
+        turn <- newIORef (0 :: Int)
+        asking <- newIORef Nothing
+        let listen sv = forM_ (svLevels sv) $ \port -> do
+                mine <- atomicModifyIORef' turn (\n -> (n + 1, n + 1))
+                readIORef asking >>= mapM_ (forkIO . killThread)
+                writeIORef levels []
+                thread <- forkIO . levelsLoop sv port $ \now -> do
+                    latest <- readIORef turn
+                    when (latest == mine) (writeIORef levels now >> redrawLater area)
+                writeIORef asking (Just thread)
+                modifyIORef threads (thread :)
+        listen server
         background . mpdLoop server $ \player -> do
             writeIORef state (Just player)
             redrawLater area
         click <- Gtk.gestureClickNew
-        void $ Gtk.onGestureClickPressed click $ \_ x y ->
-            if mpdMeterAt server (x / k) (y / k)
+        void $ Gtk.onGestureClickPressed click $ \_ x y -> do
+            sv <- readIORef shown
+            if mpdMeterAt sv (x / k) (y / k)
                 then do
-                    -- A click on the meters brings the next kind: written to
-                    -- the configuration, the card is built again from it.
-                    let next m = if m == maxBound then minBound else succ m
-                    onDisk <- loadConfig
-                    forM_ onDisk (saveConfig . change (\s -> s{svMeter = next (svMeter s)}))
-                else forM_ (mpdOrderAt gap server (x / k) (y / k)) order
+                    -- A click on the meters brings the next kind, here and
+                    -- in the configuration, in use and saved.
+                    let next = sv{svMeter = if svMeter sv == maxBound then minBound else succ (svMeter sv)}
+                        kept = change (\s -> s{svMeter = svMeter next})
+                    writeIORef shown next
+                    Gtk.drawingAreaSetContentHeight area (round (k * snd (mpdSize gap next)))
+                    listen next
+                    Gtk.widgetQueueDraw area
+                    dkChange desk kept
+                    loadConfig >>= mapM_ (saveConfig . kept)
+                else forM_ (mpdOrderAt gap sv (x / k) (y / k)) order
         Gtk.widgetAddController area click
         -- The wheel turns the volume, where the server has one.
         wheel <- Gtk.eventControllerScrollNew [Gtk.EventControllerScrollFlagsVertical, Gtk.EventControllerScrollFlagsDiscrete]
@@ -544,6 +562,9 @@ data Host = Host Gtk.ApplicationWindow (Double, Double) Bool
 data Desk = Desk
     { dkApp :: Gtk.Application
     , dkLayered :: Bool
+    , dkChange :: (Config -> Config) -> IO ()
+    -- ^ Changes the configuration in use for something a card has already
+    -- done by itself, so that saving it does not build everything again.
     , dkWindows :: IORef [Gtk.ApplicationWindow]
     -- ^ The windows besides the main one, closed with the configuration.
     , dkLeft :: IORef ([(WidgetKind, (Int, Int))] -> IO ())
