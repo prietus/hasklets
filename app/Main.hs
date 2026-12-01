@@ -407,7 +407,7 @@ addWidget sh cfg desk host threads box kind = case kind of
         -- The card height follows the events there are to show.
         known <- calendarLines <$> localNow <*> readIORef (shAgenda sh)
         area <- canvas box (calendarSize gap known) draw
-        background . calendarLoop $ \agenda -> do
+        background . calendarLoop (cfgHolidays cfg) $ \agenda -> do
             writeIORef (shAgenda sh) agenda
             void . GLib.idleAdd GLib.PRIORITY_DEFAULT $ do
                 n <- (`calendarLines` agenda) <$> localNow

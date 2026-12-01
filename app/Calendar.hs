@@ -1,9 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Agenda widget: upcoming events from CalDAV accounts (iCloud, Google, any
--- server) and iCal addresses.
+-- server) and iCal addresses, and the public holidays of a place.
 module Calendar
     ( Agenda
+    , Holidays (..)
+    , noHolidays
     , emptyAgenda
     , calendarLoop
     , calendarSize
@@ -14,6 +16,7 @@ module Calendar
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, SomeException, evaluate, try)
 import Control.Monad (forM, forM_)
+import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.!=), (.:), (.:?))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Either (lefts, rights)
@@ -46,7 +49,25 @@ data Event = Event
     , evTitle :: Text
     , evColor :: Maybe RGB
     -- ^ The calendar's own color, when the server gives one.
+    , evHoliday :: Bool
+    -- ^ A public holiday, not an event of an account.
     }
+
+-- | The public holidays to list among the events.
+data Holidays = Holidays
+    { hoCountry :: Text
+    -- ^ Two letters, @"ES"@; empty for none. Its holidays are asked to
+    -- date.nager.at.
+    , hoRegion :: Text
+    -- ^ A part of the country with holidays of its own, @"ES-AN"@; empty for
+    -- only those of the whole country.
+    , hoExtra :: [(Day, Text)]
+    -- ^ Days added by hand: those of a town, which no service knows.
+    }
+    deriving (Eq)
+
+noHolidays :: Holidays
+noHolidays = Holidays "" "" []
 
 data Agenda = Agenda
     { agEvents :: [Event]
@@ -54,10 +75,14 @@ data Agenda = Agenda
     , agConfigured :: Bool
     -- ^ Whether there is any account.
     , agLoaded :: Bool
+    , agHolidays :: [(Day, Text)]
+    -- ^ Those of the country, as they were last fetched.
+    , agHolidaysOn :: Maybe Day
+    -- ^ The day they were fetched: once a day is enough.
     }
 
 emptyAgenda :: Agenda
-emptyAgenda = Agenda [] [] False False
+emptyAgenda = Agenda [] [] False False [] Nothing
 
 -- | Days ahead that are fetched.
 horizon :: Integer
@@ -67,37 +92,84 @@ horizon = 14
 
 -- | Hands the agenda to @publish@ every minute (so finished events drop off)
 -- and fetches it again every ten. Meant to run on its own thread.
-calendarLoop :: (Agenda -> IO ()) -> IO ()
-calendarLoop publish = go (0 :: Int) emptyAgenda
+calendarLoop :: Holidays -> (Agenda -> IO ()) -> IO ()
+calendarLoop holidays publish = go (0 :: Int) emptyAgenda
   where
     go n previous = do
-        agenda <- if n `mod` 10 == 0 then refresh previous else pure previous
+        agenda <- if n `mod` 10 == 0 then refresh holidays previous else pure previous
         publish agenda
         threadDelay (60 * 1000000)
         go (n + 1) agenda
 
-refresh :: Agenda -> IO Agenda
-refresh previous = do
+refresh :: Holidays -> Agenda -> IO Agenda
+refresh holidays previous = do
+    zone <- localZone
+    today <- localDay . utcToLocalTimeTZ zone <$> getCurrentTime
+    (national, fetchedOn, holidayErrors) <-
+        if T.null (hoCountry holidays) || agHolidaysOn previous == Just today
+            then pure (agHolidays previous, agHolidaysOn previous, [])
+            else do
+                fetched <- fetchHolidays holidays today
+                pure $ case fetched of
+                    Right days -> (days, Just today, [])
+                    -- Those of an earlier day are better than nothing.
+                    Left err -> (agHolidays previous, agHolidaysOn previous, ["holidays: " <> err])
+    let free =
+            [ Event (LocalTime day midnight) (LocalTime (addDays 1 day) midnight) True name Nothing True
+            | (day, name) <- sortOn fst (nub (national <> hoExtra holidays))
+            , day >= today
+            , day < addDays horizon today
+            ]
+        wanted = not (T.null (hoCountry holidays) && null (hoExtra holidays))
     loaded <- loadAccounts
-    case loaded of
-        Left err -> pure previous{agErrors = ["accounts.json: " <> T.pack err], agLoaded = True}
-        Right [] -> pure (Agenda [] [] False True)
+    (events, accountErrors, anyAccount) <- case loaded of
+        Left err -> pure (own previous, ["accounts.json: " <> T.pack err], agConfigured previous)
+        Right [] -> pure ([], [], False)
         Right accounts -> do
-            zone <- localZone
-            today <- localDay . utcToLocalTimeTZ zone <$> getCurrentTime
             results <- forM accounts $ \account -> do
                 result <- fetchAccount zone today account
                 pure (either (\err -> Left (accountLabel account <> ": " <> err)) Right result)
-            let errors = lefts results
-            forM_ errors $ \err -> hPutStrLn stderr ("hasklets: calendar: " <> T.unpack err)
-            pure
-                Agenda
-                    { -- If nothing could be fetched, what was there before is better than nothing.
-                      agEvents = if null (rights results) then agEvents previous else concat (rights results)
-                    , agErrors = errors
-                    , agConfigured = True
-                    , agLoaded = True
-                    }
+            -- If nothing could be fetched, what was there before is better than nothing.
+            pure (if null (rights results) then own previous else concat (rights results), lefts results, True)
+    let errors = accountErrors <> holidayErrors
+    forM_ errors $ \err -> hPutStrLn stderr ("hasklets: calendar: " <> T.unpack err)
+    pure
+        Agenda
+            { agEvents = events <> free
+            , agErrors = errors
+            , agConfigured = anyAccount || wanted
+            , agLoaded = True
+            , agHolidays = national
+            , agHolidaysOn = fetchedOn
+            }
+  where
+    own = filter (not . evHoliday) . agEvents
+
+-- Holidays ------------------------------------------------------------------
+
+data Holiday = Holiday Day Text Bool [Text] [Text]
+
+instance FromJSON Holiday where
+    parseJSON = withObject "holiday" $ \o ->
+        Holiday <$> o .: "date" <*> o .: "localName" <*> o .:? "global" .!= True <*> o .:? "counties" .!= [] <*> o .:? "types" .!= []
+
+-- | The public holidays of the country, and of the region if there is one,
+-- for the years the next 'horizon' days are in.
+fetchHolidays :: Holidays -> Day -> IO (Either Text [(Day, Text)])
+fetchHolidays holidays today = fmap concat . sequence <$> mapM year (nub (map yearOf [today, addDays horizon today]))
+  where
+    yearOf day = let (y, _, _) = toGregorian day in y
+    year y = do
+        let url = "https://date.nager.at/api/v3/PublicHolidays/" <> T.pack (show y) <> "/" <> hoCountry holidays
+        response <- http (Request "GET" url Nothing Nothing Nothing)
+        pure $ case response of
+            Left err -> Left err
+            Right (200, body) -> case eitherDecodeStrict body of
+                Right days -> Right [(day, name) | Holiday day name everywhere regions kinds <- days, null kinds || "Public" `elem` kinds, everywhere || hoRegion holidays `elem` regions]
+                Left _ -> Left "unreadable answer from the server"
+            Right (status, _)
+                | status `elem` [204, 404] -> Left ("no holidays known for the country " <> hoCountry holidays)
+                | otherwise -> Left (statusError status)
 
 -- | The system's time zone; UTC on a system with none configured.
 localZone :: IO TZ
@@ -320,7 +392,7 @@ resolve local today calendarColor raw = do
         windowStart = LocalTime today midnight
         windowEnd = LocalTime (addDays horizon today) midnight
     pure
-        [ Event start end (allDay e) (if T.null (reSummary e) then "(no title)" else reSummary e) calendarColor
+        [ Event start end (allDay e) (if T.null (reSummary e) then "(no title)" else reSummary e) calendarColor False
         | e <- raw
         , not (reCancelled e)
         , at <- occurrences (addDays (horizon + 1) today) e
@@ -400,7 +472,7 @@ renderCalendar th gap now agenda = do
                 rgba (critColor th) 1
                 pangoLine th pad y (w - 2 * pad) 12 False err
             EventLine e -> do
-                rgba (fromMaybe (accentColor th) (evColor e)) 1
+                rgba (if evHoliday e then critColor th else fromMaybe (accentColor th) (evColor e)) 1
                 newPath
                 arc (pad + 4) (y + 8.5) 3.5 0 (2 * pi)
                 fill

@@ -17,16 +17,18 @@ import Control.Exception (IOException, try)
 import Data.Aeson
 import Data.Aeson.Types (Parser)
 import Data.ByteString qualified as BS
-import Data.Char (isHexDigit)
+import Data.Char (isAsciiUpper, isHexDigit)
 import Data.ByteString.Lazy qualified as BL
 import Data.List (find, nub)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (Day)
 import System.Directory
 import System.FilePath (takeDirectory, (</>))
 
+import Calendar (Holidays (..), noHolidays)
 import Mpd (Meter (..), Server (..), meterName, meterNamed)
 import Theme
 import Weather (Place (..), Source (..))
@@ -111,10 +113,12 @@ data Config = Config
     -- ^ Forecast location. Its coordinates are sent to api.open-meteo.com.
     , cfgProcessRows :: Int
     , cfgJournalRows :: Int
+    -- ^ Messages the journal card has room for.
+    , cfgHolidays :: Holidays
+    -- ^ The public holidays the calendar lists among the events.
     , cfgMpd :: Server
     , cfgMopidy :: Server
     -- ^ The music servers the two cards ask, each its own.
-    -- ^ Messages the journal card has room for.
     }
 
 -- Themes are compared by name.
@@ -123,7 +127,7 @@ instance Eq Config where
       where
         -- In whatever order they were dragged.
         positions c = Map.fromList [(widgetId k, at) | (k, at) <- cfgPositions c]
-        key c = (themeId (cfgTheme c), (cfgScale c, cfgOpacity c, cfgAccent c), cfgCorner c, cfgMargin c, cfgGap c, cfgColumns c, positions c, cfgWeatherSource c, cfgRain c, cfgPlace c, cfgProcessRows c, cfgJournalRows c, cfgMpd c, cfgMopidy c)
+        key c = (themeId (cfgTheme c), (cfgScale c, cfgOpacity c, cfgAccent c), cfgCorner c, cfgMargin c, cfgGap c, cfgColumns c, positions c, cfgWeatherSource c, cfgRain c, cfgPlace c, cfgProcessRows c, (cfgJournalRows c, cfgHolidays c), cfgMpd c, cfgMopidy c)
 
 defaultConfig :: Config
 defaultConfig =
@@ -142,6 +146,7 @@ defaultConfig =
         , cfgPlace = Place{placeName = "Madrid", placeLat = 40.42, placeLon = -3.70}
         , cfgProcessRows = 5
         , cfgJournalRows = 4
+        , cfgHolidays = noHolidays
         , cfgMpd = Server "localhost" 6600 Nothing 1 Nothing Segments False
         , cfgMopidy = Server "localhost" 6600 (Just 6680) 1 Nothing Segments True
         }
@@ -196,6 +201,14 @@ instance FromJSON Config where
             _ -> fail "mopidy.levels is the port of a mopivu, or 0 for no meter"
         mopidySpectrum <- mopidy .:? "meter" .!= (mopidyWas :: Text)
         messages <- journal .:? "rows" .!= cfgJournalRows d
+        calendar <- o .:? "calendar" .!= mempty
+        holidays <- calendar .:? "holidays" .!= mempty
+        country <- T.toUpper . T.strip <$> holidays .:? "country" .!= ""
+        region <- T.toUpper . T.strip <$> holidays .:? "region" .!= ""
+        extra <- holidays .:? "extra" .!= mempty
+        if T.null country || (T.length country == 2 && T.all isAsciiUpper country)
+            then pure ()
+            else fail ("calendar.holidays.country: " <> T.unpack country <> " is not the two letters of a country, like ES")
         pure
             Config
                 { cfgTheme = theme
@@ -216,6 +229,7 @@ instance FromJSON Config where
                 , cfgPlace = Place name (clamp (-90) 90 lat) (clamp (-180) 180 lon)
                 , cfgProcessRows = clamp 1 10 rows
                 , cfgJournalRows = clamp 1 8 messages
+                , cfgHolidays = Holidays country region (Map.toList (extra :: Map.Map Day Text))
                 , cfgMpd = Server mpdHost (clamp 1 65535 mpdPort) Nothing (clamp 1 10 mpdQueue) (if mpdLevels > 0 then Just (clamp 1 65535 mpdLevels) else Nothing) (meterNamed mpdMeter) False
                 , cfgMopidy = Server mopidyHost (clamp 1 65535 mopidyPort) (Just (clamp 1 65535 mopidyWeb)) (clamp 1 10 mopidyQueue) (if mopidyLevels > 0 then Just (clamp 1 65535 mopidyLevels) else Nothing) (meterNamed mopidySpectrum) mopidyGoodies
                 }
@@ -274,6 +288,10 @@ encodeConfig cfg = "{\n" <> BL.intercalate ",\n" (map field [f | f@(_, v) <- fie
             )
         , ("processes", object ["rows" .= cfgProcessRows cfg])
         , ("journal", object ["rows" .= cfgJournalRows cfg])
+        ,
+            ( "calendar"
+            , object ["holidays" .= object ["country" .= hoCountry (cfgHolidays cfg), "region" .= hoRegion (cfgHolidays cfg), "extra" .= Map.fromList (hoExtra (cfgHolidays cfg))]]
+            )
         , ("mpd", object ["host" .= svHost (cfgMpd cfg), "port" .= svPort (cfgMpd cfg), "queue" .= svQueue (cfgMpd cfg), "levels" .= maybe 0 id (svLevels (cfgMpd cfg)), "meter" .= meterName (svMeter (cfgMpd cfg))])
         ,
             ( "mopidy"

@@ -32,7 +32,8 @@ compositor with wlr-layer-shell; made to go with
   other real filesystem
 * **Processes**: the ones using the most CPU, with their memory
 * **Calendar**: the events of the next two weeks from iCloud, Google, any
-  CalDAV server or an iCal address
+  CalDAV server or an iCal address, and the public holidays of where you
+  live
 * **Journal** (`journal`, hidden by default): what is new in the systemd
   journal, instead of the journal itself
 * **Backups** (`luna`, hidden by default): what
@@ -108,6 +109,7 @@ configuration is kept.
 | `weather.rain` | `true` | rain falls over the weather cards while it rains; `false` keeps them still |
 | `processes.rows` | `5` | processes shown, 1 to 10 |
 | `journal.rows` | `4` | messages the journal card has room for, 1 to 8 |
+| `calendar.holidays` | none | the public holidays the calendar lists: see [Calendar](#calendar) |
 | `mpd.host`, `mpd.port` | `"localhost"`, `6600` | the MPD server of the `mpd` widget |
 | `mopidy.host`, `mopidy.port`, `mopidy.http` | `"localhost"`, `6600`, `6680` | the Mopidy server of the `mopidy` widget: its MPD protocol (the Mopidy-MPD extension) and its web API, where the covers come from |
 | `mpd.queue`, `mopidy.queue` | `1` | songs of the queue listed after the one playing, 1 to 10; the card grows to hold them |
@@ -165,6 +167,26 @@ Passwords reach `curl` through its standard input, never on its command
 line. Events are fetched every ten minutes. Repeating events are expanded
 for daily, weekly, monthly and yearly rules; the rarer parts of a rule
 (`BYMONTHDAY`, `BYSETPOS`...) are ignored.
+
+The calendar also lists the public holidays of the next two weeks, with a
+dot in red, once `config.json` says where you live:
+
+```json
+"calendar": {"holidays": {
+  "country": "ES",
+  "region": "ES-AN",
+  "extra": {"2026-12-07": "Constitución (moved)", "2027-04-14": "Miércoles de Feria"}
+}}
+```
+
+| | |
+|---|---|
+| `country` | the two letters of the country, whose holidays come from [Nager.Date](https://date.nager.at) (no API key), asked once a day; empty for none |
+| `region` | the code of a part of the country with holidays of its own (`ES-AN`, `DE-BY`, `US-CA`), as Nager.Date writes it; empty for only those of the whole country |
+| `extra` | days of your own, each with its name: those of a town, which no service knows, or one that falls on a Sunday and is moved to the Monday |
+
+With only `extra` nothing is asked to anybody. The holidays need no
+account, and are not in the settings window.
 
 ### Journal
 
