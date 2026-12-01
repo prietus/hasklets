@@ -8,9 +8,9 @@ compositor with wlr-layer-shell; made to go with
 
 ![hasklets on a rivermonad desktop: weather with the week ahead, the journal, processes, disks, CPU, memory and network, and the media player, under waymobar and over the bgmonad wallpaper](docs/desktop.png)
 
-*Move them around: drag a widget and it sticks to the sides of the others.*
+*The meter of the music card moves to what is playing; a click on it changes it for the next one.*
 
-![The widgets dragged around the desktop and landing on the grid: weather, processes, the journal, CPU, memory and network, and the MPD card with its VU meter moving to the music](docs/drag.gif)
+![The MPD card playing a song while its meter is clicked through the seven kinds: two dials with a needle, the crossed needles, the history of the loudness, the spectrum in bars, the mirrored bars, the curve and the segments of each channel](docs/meters.gif)
 
 * **Weather**: current conditions, high and low, and the next six hours,
   from [Open-Meteo](https://open-meteo.com) (no API key) or from your own
