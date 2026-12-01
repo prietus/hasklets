@@ -27,7 +27,7 @@ import Data.Text qualified as T
 import System.Directory
 import System.FilePath (takeDirectory, (</>))
 
-import Mpd (Server (..))
+import Mpd (Meter (..), Server (..), meterName, meterNamed)
 import Theme
 import Weather (Place (..), Source (..))
 
@@ -142,8 +142,8 @@ defaultConfig =
         , cfgPlace = Place{placeName = "Madrid", placeLat = 40.42, placeLon = -3.70}
         , cfgProcessRows = 5
         , cfgJournalRows = 4
-        , cfgMpd = Server "localhost" 6600 Nothing 1 Nothing False False
-        , cfgMopidy = Server "localhost" 6600 (Just 6680) 1 Nothing False True
+        , cfgMpd = Server "localhost" 6600 Nothing 1 Nothing Segments False
+        , cfgMopidy = Server "localhost" 6600 (Just 6680) 1 Nothing Segments True
         }
 
 -- Missing fields take their default value.
@@ -216,8 +216,8 @@ instance FromJSON Config where
                 , cfgPlace = Place name (clamp (-90) 90 lat) (clamp (-180) 180 lon)
                 , cfgProcessRows = clamp 1 10 rows
                 , cfgJournalRows = clamp 1 8 messages
-                , cfgMpd = Server mpdHost (clamp 1 65535 mpdPort) Nothing (clamp 1 10 mpdQueue) (if mpdLevels > 0 then Just (clamp 1 65535 mpdLevels) else Nothing) (mpdMeter == "spectrum") False
-                , cfgMopidy = Server mopidyHost (clamp 1 65535 mopidyPort) (Just (clamp 1 65535 mopidyWeb)) (clamp 1 10 mopidyQueue) (if mopidyLevels > 0 then Just (clamp 1 65535 mopidyLevels) else Nothing) (mopidySpectrum == "spectrum") mopidyGoodies
+                , cfgMpd = Server mpdHost (clamp 1 65535 mpdPort) Nothing (clamp 1 10 mpdQueue) (if mpdLevels > 0 then Just (clamp 1 65535 mpdLevels) else Nothing) (meterNamed mpdMeter) False
+                , cfgMopidy = Server mopidyHost (clamp 1 65535 mopidyPort) (Just (clamp 1 65535 mopidyWeb)) (clamp 1 10 mopidyQueue) (if mopidyLevels > 0 then Just (clamp 1 65535 mopidyLevels) else Nothing) (meterNamed mopidySpectrum) mopidyGoodies
                 }
       where
         d = defaultConfig
@@ -274,10 +274,10 @@ encodeConfig cfg = "{\n" <> BL.intercalate ",\n" (map field [f | f@(_, v) <- fie
             )
         , ("processes", object ["rows" .= cfgProcessRows cfg])
         , ("journal", object ["rows" .= cfgJournalRows cfg])
-        , ("mpd", object ["host" .= svHost (cfgMpd cfg), "port" .= svPort (cfgMpd cfg), "queue" .= svQueue (cfgMpd cfg), "levels" .= maybe 0 id (svLevels (cfgMpd cfg)), "meter" .= (if svSpectrum (cfgMpd cfg) then "spectrum" else "vu" :: Text)])
+        , ("mpd", object ["host" .= svHost (cfgMpd cfg), "port" .= svPort (cfgMpd cfg), "queue" .= svQueue (cfgMpd cfg), "levels" .= maybe 0 id (svLevels (cfgMpd cfg)), "meter" .= meterName (svMeter (cfgMpd cfg))])
         ,
             ( "mopidy"
-            , object ["host" .= svHost (cfgMopidy cfg), "port" .= svPort (cfgMopidy cfg), "http" .= svHttp (cfgMopidy cfg), "queue" .= svQueue (cfgMopidy cfg), "goodies" .= svGoodies (cfgMopidy cfg), "levels" .= maybe 0 id (svLevels (cfgMopidy cfg)), "meter" .= (if svSpectrum (cfgMopidy cfg) then "spectrum" else "vu" :: Text)]
+            , object ["host" .= svHost (cfgMopidy cfg), "port" .= svPort (cfgMopidy cfg), "http" .= svHttp (cfgMopidy cfg), "queue" .= svQueue (cfgMopidy cfg), "goodies" .= svGoodies (cfgMopidy cfg), "levels" .= maybe 0 id (svLevels (cfgMopidy cfg)), "meter" .= meterName (svMeter (cfgMopidy cfg))]
             )
         ]
 

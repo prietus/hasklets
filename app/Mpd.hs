@@ -7,6 +7,10 @@ except for the cover art, which it gives through its web API.
 -}
 module Mpd
     ( Server (..)
+    , Meter (..)
+    , meterName
+    , meterNamed
+    , mpdMeterAt
     , Player
     , mpdLoop
     , Order (..)
@@ -61,16 +65,42 @@ data Server = Server
     -- ^ The port of an mpdvu (https://github.com/prietus/mpdvu) next to the
     -- server, or of a mopivu next to a Mopidy, which says how loud each
     -- channel is; 'Nothing' for no meter.
-    , svSpectrum :: Bool
-    -- ^ Whether the meter is a spectrum, a bar for each band of frequencies,
-    -- instead of the level of each channel. It takes an mpdvu that sends
-    -- the bands (0.2.0).
+    , svMeter :: Meter
+    -- ^ What the meter looks like.
     , svGoodies :: Bool
     -- ^ Whether to use mopidy-goodies (https://github.com/prietus/mopidy-goodies)
     -- where the Mopidy server has it: it knows what really reaches the DAC
     -- and how the album was pressed.
     }
     deriving (Eq, Ord)
+
+{- | The meters there are, in the order a click goes through them: a row of
+segments for each channel, a dial with a needle for each, one dial where the
+two needles cross, the loudness of the last seconds, and the spectrum as
+bars, as bars that grow from the middle or as a curve.
+-}
+data Meter = Segments | Needles | Crossed | History | Spectrum | Mirror | Curve
+    deriving (Eq, Ord, Enum, Bounded)
+
+-- | What each is called in the configuration.
+meterName :: Meter -> Text
+meterName m = case m of
+    Segments -> "vu"
+    Needles -> "needles"
+    Crossed -> "crossed"
+    History -> "history"
+    Spectrum -> "spectrum"
+    Mirror -> "mirror"
+    Curve -> "curve"
+
+-- | Whether it shows the bands of frequencies instead of the level of each
+-- channel, which takes an mpdvu that sends them (0.2.0).
+banded :: Meter -> Bool
+banded m = m `elem` [Spectrum, Mirror, Curve]
+
+-- | The meter with that name, or the first one.
+meterNamed :: Text -> Meter
+meterNamed name = fromMaybe Segments (find ((== name) . meterName) [minBound .. maxBound])
 
 data Playback = Playing | Paused | Stopped
     deriving (Eq)
@@ -590,7 +620,7 @@ levelsLoop sv port publish = forever $ do
         -- The server forgets who does not ask again.
         asked' <-
             if now - asked > 3000000
-                then now <$ Gio.socketSendTo socket (Just address) (if svSpectrum sv then "mpdvu 1 subscribe bands" else "mpdvu 1 subscribe") noCancel
+                then now <$ Gio.socketSendTo socket (Just address) (if banded (svMeter sv) then "mpdvu 1 subscribe bands" else "mpdvu 1 subscribe") noCancel
                 else pure asked
         got <- try (Gio.socketReceiveBytes socket 512 500000 noCancel >>= GLib.bytesGetData)
         let shown' = case got of
@@ -604,8 +634,8 @@ levelsLoop sv port publish = forever $ do
     -- spectrum "mpdvu-bands 1 <sequence> <level> ...", each band read like
     -- a level whose peak is itself. Only the kind that is shown counts.
     message bytes = case BC.words bytes of
-        ("mpdvu" : "1" : _ : numbers) | not (svSpectrum sv) -> Just (pairs (mapMaybe (readMaybe . BC.unpack) numbers))
-        ("mpdvu-bands" : "1" : _ : numbers) | svSpectrum sv -> Just [(v, v) | v <- mapMaybe (readMaybe . BC.unpack) numbers]
+        ("mpdvu" : "1" : _ : numbers) | not (banded (svMeter sv)) -> Just (pairs (mapMaybe (readMaybe . BC.unpack) numbers))
+        ("mpdvu-bands" : "1" : _ : numbers) | banded (svMeter sv) -> Just [(v, v) | v <- mapMaybe (readMaybe . BC.unpack) numbers]
         _ -> Nothing
     pairs (peak : rms : rest) = (peak, rms) : pairs rest
     pairs _ = []
@@ -614,9 +644,20 @@ levelsLoop sv port publish = forever $ do
     -- keep alive the audio and the levels it comes from, and when the card
     -- is covered and nothing draws it they would pile up without end.
     settle shown fresh
+        -- The history is the levels there have been, the last one at the
+        -- end: the loudest peak of the channels and the RMS of them all.
+        | svMeter sv == History =
+            let now = (maximum (0 : map fst fresh), sqrt (sum (map (\(_, v) -> v * v) fresh) / fromIntegral (max 1 (length fresh))))
+             in worked (drop (length shown + 1 - historyPoints) (shown <> [now]))
+        | svMeter sv `elem` [Needles, Crossed] =
+            let swung = worked (zipWith swing (shown <> repeat (0, 0)) fresh)
+             in if all (\(peak, rms) -> peak < 0.001 && rms < 0.001) swung then map (const (0, 0)) swung else swung
         | all (== (0, 0)) fresh = fresh
         | otherwise = worked (zipWith fall (shown <> repeat (0, 0)) fresh)
     fall (peak0, rms0) (peak, rms) = (max peak (peak0 - 0.012), max rms (rms0 * 0.82))
+    -- A needle has weight: it takes a third of a second to get where it is
+    -- going, up as much as down.
+    swing (peak0, rms0) (peak, rms) = (max peak (peak0 - 0.012), rms0 + (rms - rms0) * 0.35)
     worked levels = foldr (\(a, b) rest -> a `seq` b `seq` rest) () levels `seq` levels
 
 -- | Bars of the spectrum.
@@ -654,9 +695,19 @@ metersRoom sv
     | isJust (svLevels sv) = metersTall sv + 10
     | otherwise = 0
 
--- | How tall the meters are: the spectrum needs more room for its bars.
+-- | How tall the meters are: the spectrum needs more room for its bars,
+-- and the dials more still.
 metersTall :: Server -> Double
-metersTall sv = if svSpectrum sv then 36 else 20
+metersTall sv = case svMeter sv of
+    Segments -> 20
+    Needles -> 66
+    Crossed -> 74
+    _ -> 36
+
+-- | Whether the pointer is on the meters, which a click changes for the
+-- next kind.
+mpdMeterAt :: Server -> Double -> Double -> Bool
+mpdMeterAt sv x y = isJust (svLevels sv) && x >= pad && x <= cardWidth - pad && y >= metersY && y <= metersY + metersTall sv
 
 buttons :: [(Action, Double)]
 buttons = [(Previous, cardWidth / 2 - 46), (PlayPause, cardWidth / 2), (Next, cardWidth / 2 + 46)]
@@ -777,7 +828,7 @@ renderMpd th gap sv name levels state = do
                 rightAligned (w - pad) 199 (clock (pDuration p))
 
             when (isJust (svLevels sv)) $
-                (if svSpectrum sv then spectrum else meters) th (Rect pad metersY wide (metersTall sv)) levels
+                meterOf (svMeter sv) th (Rect pad metersY wide (metersTall sv)) levels
 
             ink th
             transport (controlsY sv) (pState p == Playing) buttons
@@ -813,6 +864,16 @@ renderMpd th gap sv name levels state = do
       where
         total = floor s :: Int
         pad2 n = (if n < 10 then "0" else "") <> show n
+
+meterOf :: Meter -> Theme -> Rect -> Levels -> Render ()
+meterOf m = case m of
+    Segments -> meters
+    Needles -> needles
+    Crossed -> crossed
+    History -> history
+    Spectrum -> spectrum
+    Mirror -> mirror
+    Curve -> curve
 
 {- | A meter per channel (two at most), one above the other: a row of
 segments lit up to the RMS level, on a scale of decibels, and one more at the
@@ -863,6 +924,231 @@ spectrum th (Rect x y w h) levels = forM_ (zip [0 :: Int ..] bands) $ \(i, (held
   where
     -- As many bars as bands come; flat ones until any does.
     bands = if null levels then replicate spectrumBars (0, 0) else levels
+
+{- | A dial with a needle for each channel (two at most), side by side, like
+the VU meters of a tape deck: the needle follows the RMS level over a scale
+from -20 to +3, red from 0 on, and a light in the corner comes on when the
+peak reaches the top. 0 on the scale is 12 dB under the loudest there is.
+-}
+needles :: Theme -> Rect -> Levels -> Render ()
+needles th (Rect x y w h) levels = forM_ (zip [0 :: Int ..] channels) $ \(i, (label, (peak, rms))) -> do
+    let wide = (w - 10) / 2
+        left = x + (wide + 10) * fromIntegral i
+        cx = left + wide / 2
+        -- The needle turns on a point under the dial, out of sight.
+        cy = y + 15 + radius
+        point r v = (cx + r * sin (turn v), cy - r * cos (turn v))
+        mark from to v = do
+            newPath
+            uncurry moveTo (point from v)
+            uncurry lineTo (point to v)
+            stroke
+    save
+    roundRect (Rect left y wide h) 6
+    setColor (tileFill th)
+    fillPreserve
+    clip
+    setLineCap LineCapButt
+    -- The scale: a thin line, thicker and red from 0 on.
+    setLineWidth 1
+    dim th
+    newPath >> arc cx cy radius (turn 0 - pi / 2) (turn (vuPlace 0) - pi / 2) >> stroke
+    rgba (critColor th) 1
+    setLineWidth 3
+    newPath >> arc cx cy (radius + 1) (turn (vuPlace 0) - pi / 2) (turn 1 - pi / 2) >> stroke
+    font th FontWeightNormal 7
+    forM_ marks $ \(db, text) -> do
+        if db >= 0 then rgba (critColor th) 1 else dim th
+        setLineWidth 1
+        mark radius (radius + if null text then 3 else 5) (vuPlace db)
+        let (tx, ty) = point (radius + 10) (vuPlace db)
+        centered tx (ty + 2.5) text
+    font th FontWeightBold 8
+    dim th
+    centered cx (y + h - 14) "VU"
+    font th FontWeightNormal 8.5
+    moveTo (left + 7) (y + h - 6)
+    showText (label :: String)
+    -- The light of the peaks.
+    if peak >= 0.98 then rgba (critColor th) 1 else track th
+    newPath >> arc (left + wide - 10) (y + h - 9) 2.8 0 (2 * pi) >> fill
+    ink th
+    setLineWidth 1.4
+    setLineCap LineCapRound
+    mark 0 (radius + 3) (vuSwing rms)
+    restore
+  where
+    channels = zip ["L", "R"] (take 2 (levels <> repeat (0, 0)))
+    radius = 92 :: Double
+    -- How far the needle leans from upright: to the left at 0, right at 1.
+    turn v = (2 * v - 1) * 0.63 :: Double
+    marks = [(-20, "20"), (-10, "10"), (-7, "7"), (-5, "5"), (-3, "3"), (-2, ""), (-1, ""), (0, "0"), (1, ""), (2, ""), (3, "3")] :: [(Double, String)]
+
+-- | Where each decibel is on the scale of a needle, from 0 at its rest to 1
+-- at +3: the needle moves with the voltage, as in a real one, so the low
+-- ones are all squeezed at the start.
+vuPlace :: Double -> Double
+vuPlace db = 10 ** (db / 20) / 10 ** (3 / 20)
+
+-- | Where an RMS level leaves a needle on that scale, and a little beyond.
+vuSwing :: Double -> Double
+vuSwing rms = max 0 (min 1.04 (rms / 0.25 * vuPlace 0))
+
+{- | One dial for the two channels: the needle of the left one turns on the
+right and lies to the left, where its scale is, the one of the right the
+other way round, and both stand up as it gets louder, so where they cross
+goes up with the music. Each scale is red from 0 on and has its light for
+the peaks under it.
+-}
+crossed :: Theme -> Rect -> Levels -> Render ()
+crossed th (Rect x y w h) levels = do
+    save
+    roundRect (Rect left y wide h) 6
+    setColor (tileFill th)
+    fillPreserve
+    clip
+    forM_ sides $ \(side, _, _) -> do
+        setLineCap LineCapButt
+        setLineWidth 1
+        dim th
+        sweep side radius 0 (vuPlace 0)
+        rgba (critColor th) 1
+        setLineWidth 3
+        sweep side (radius + 1) (vuPlace 0) 1
+        font th FontWeightNormal 7
+        forM_ marks $ \(db, text) -> do
+            if db >= 0 then rgba (critColor th) 1 else dim th
+            setLineWidth 1
+            mark side radius (radius + if null text then 3 else 5) (vuPlace db)
+            let (tx, ty) = point side (radius + 10) (vuPlace db)
+            centered tx (ty + 2.5) text
+    font th FontWeightBold 8
+    dim th
+    centered cx (y + 15) "VU"
+    forM_ sides $ \(side, label, (peak, _)) -> do
+        font th FontWeightNormal 8.5
+        dim th
+        centered (cx + side * (wide / 2 - 10)) (y + h - 6) label
+        if peak >= 0.98 then rgba (critColor th) 1 else track th
+        newPath >> arc (cx + side * (wide / 2 - 24)) (y + h - 9) 2.8 0 (2 * pi) >> fill
+    forM_ sides $ \(side, _, (_, rms)) -> do
+        -- The one of the right in the color of the accent, to tell them apart.
+        if side < 0 then ink th else rgba (accentColor th) 1
+        setLineWidth 1.4
+        setLineCap LineCapRound
+        mark side 0 (radius + 3) (vuSwing rms)
+    restore
+  where
+    sides = zip3 [-1, 1] ["L", "R"] (take 2 (levels <> repeat (0, 0))) :: [(Double, String, (Double, Double))]
+    wide = 196
+    left = x + (w - wide) / 2
+    cx = x + w / 2
+    -- Where the needles turn: under the dial, each to one side of the middle.
+    cy = y + h + 6
+    apart = 62
+    radius = 130 :: Double
+    -- How far a needle leans from upright: almost flat at rest.
+    turn side v = side * (1.396 - v * 0.384) :: Double
+    point side r v = (cx - side * apart + r * sin (turn side v), cy - r * cos (turn side v))
+    mark side from to v = do
+        newPath
+        uncurry moveTo (point side from v)
+        uncurry lineTo (point side to v)
+        stroke
+    -- A piece of a scale, drawn as many short lines.
+    sweep side r from to = do
+        newPath
+        uncurry moveTo (point side r from)
+        forM_ [1 .. 24 :: Int] $ \i -> uncurry lineTo (point side r (from + (to - from) * fromIntegral i / 24))
+        stroke
+    marks = [(-20, "20"), (-10, "10"), (-7, ""), (-5, "5"), (-3, ""), (0, "0"), (1, ""), (2, ""), (3, "3")] :: [(Double, String)]
+
+-- | Levels the history holds: some five seconds.
+historyPoints :: Int
+historyPoints = 120
+
+-- | The loudness of the last seconds, the newest at the right: the RMS
+-- level filled, on a scale of decibels, and a line over it with the peaks.
+history :: Theme -> Rect -> Levels -> Render ()
+history th (Rect x y w h) levels = do
+    track th
+    rectangle x (y + h - 1) w 1
+    fill
+    unless (null shown) $ do
+        setLineJoin LineJoinRound
+        setLineCap LineCapButt
+        newPath
+        trace (map snd shown)
+        lineTo (x + w) (y + h)
+        lineTo first (y + h)
+        closePath
+        rgba (accentColor th) 0.3
+        fill
+        newPath >> trace (map snd shown)
+        rgba (accentColor th) 1
+        setLineWidth 1.3
+        stroke
+        newPath >> trace (map fst shown)
+        dim th
+        setLineWidth 1
+        stroke
+  where
+    shown = drop (length levels - historyPoints) levels
+    step = w / fromIntegral (historyPoints - 1)
+    first = x + w - step * fromIntegral (length shown - 1)
+    -- From 0 to 1 up the card: -40 dB at the bottom, 0 dB at the top.
+    up v = y + h - (h - 1) * max 0 (min 1 (1 + 20 * logBase 10 (max 1e-6 v) / 40))
+    trace values = zipWithM_ (\i v -> (if i == 0 then moveTo else lineTo) (first + step * fromIntegral (i :: Int)) (up v)) [0 ..] values
+
+-- | The spectrum with its bars growing from the middle, up and down.
+mirror :: Theme -> Rect -> Levels -> Render ()
+mirror th (Rect x y w h) levels = forM_ (zip [0 :: Int ..] bands) $ \(i, (held, now)) -> do
+    let slot = w / fromIntegral (length bands)
+        left = x + slot * fromIntegral i
+        tall v = max 1.5 (h * v ** 0.75)
+    rgba (accentColor th) 1
+    rectangle left (y + (h - tall now) / 2) (slot - 1.5) (tall now)
+    fill
+    when (held > now + 0.03) $ do
+        dim th
+        forM_ [-1, 1] $ \side -> rectangle left (y + h / 2 + side * tall held / 2 - 0.6) (slot - 1.5) 1.2
+        fill
+  where
+    bands = if null levels then replicate spectrumBars (0, 0) else levels
+
+-- | The spectrum as a curve through the bands, filled under it, and a thin
+-- line where it was a moment ago.
+curve :: Theme -> Rect -> Levels -> Render ()
+curve th (Rect x y w h) levels = do
+    setLineCap LineCapButt
+    newPath
+    through (points snd)
+    lineTo (x + w) (y + h)
+    lineTo x (y + h)
+    closePath
+    rgba (accentColor th) 0.3
+    fill
+    newPath >> through (points fst)
+    dim th
+    setLineWidth 1
+    stroke
+    newPath >> through (points snd)
+    rgba (accentColor th) 1
+    setLineWidth 1.4
+    stroke
+  where
+    bands = if null levels then replicate spectrumBars (0, 0) else levels
+    step = w / fromIntegral (max 1 (length bands - 1))
+    points of' = [(x + step * fromIntegral i, y + h - max 1 ((h - 1) * of' band ** 0.75)) | (i, band) <- zip [0 :: Int ..] bands]
+    -- A line that bends through the points, each piece leaving one the way
+    -- its neighbours say and never going under the card.
+    through ps@((x0, y0) : _) = moveTo x0 y0 >> go ((x0, y0) : ps)
+    through [] = pure ()
+    go (a : rest@(b : c : more)) = bend a b c (case more of d : _ -> d; [] -> c) >> go rest
+    go _ = pure ()
+    bend (xa, ya) (xb, yb) (xc, yc) (xd, yd) =
+        curveTo (xb + (xc - xa) / 6) (low (yb + (yc - ya) / 6)) (xc - (xd - xb) / 6) (low (yc - (yd - yb) / 6)) xc yc
+    low = min (y + h - 1)
 
 -- | Two arrows that cross, centered on a point, in the current color.
 shuffleSign :: Double -> Double -> Render ()

@@ -414,8 +414,8 @@ addWidget sh cfg desk host threads box kind = case kind of
                 Gtk.drawingAreaSetContentHeight area (round (k * snd (calendarSize gap n)))
                 Gtk.widgetQueueDraw area
                 pure False
-    MpdW -> musicCard "MPD" (cfgMpd cfg) (shMpd sh)
-    MopidyW -> musicCard "Mopidy" (cfgMopidy cfg) (shMopidy sh)
+    MpdW -> musicCard "MPD" (cfgMpd cfg) (shMpd sh) (\turn c -> c{cfgMpd = turn (cfgMpd c)})
+    MopidyW -> musicCard "Mopidy" (cfgMopidy cfg) (shMopidy sh) (\turn c -> c{cfgMopidy = turn (cfgMopidy c)})
     LunaW -> do
         let clock = realToFrac <$> getPOSIXTime
         area <- canvas box lunaSize (renderLuna th <$> clock <*> readIORef (shBackups sh))
@@ -446,7 +446,7 @@ addWidget sh cfg desk host threads box kind = case kind of
     gap = fromIntegral (cfgGap cfg) :: Double
     background io = forkIO io >>= \t -> modifyIORef threads (t :)
     -- A card for a music server, with its buttons.
-    musicCard name server state = do
+    musicCard name server state change = do
         let order o = readIORef state >>= \playing -> void (forkIO (mpdSend server playing o))
         levels <- newIORef []
         area <- canvas box (mpdSize gap server) (renderMpd th gap server name <$> readIORef levels <*> readIORef state)
@@ -460,7 +460,14 @@ addWidget sh cfg desk host threads box kind = case kind of
             redrawLater area
         click <- Gtk.gestureClickNew
         void $ Gtk.onGestureClickPressed click $ \_ x y ->
-            forM_ (mpdOrderAt gap server (x / k) (y / k)) order
+            if mpdMeterAt server (x / k) (y / k)
+                then do
+                    -- A click on the meters brings the next kind: written to
+                    -- the configuration, the card is built again from it.
+                    let next m = if m == maxBound then minBound else succ m
+                    onDisk <- loadConfig
+                    forM_ onDisk (saveConfig . change (\s -> s{svMeter = next (svMeter s)}))
+                else forM_ (mpdOrderAt gap server (x / k) (y / k)) order
         Gtk.widgetAddController area click
         -- The wheel turns the volume, where the server has one.
         wheel <- Gtk.eventControllerScrollNew [Gtk.EventControllerScrollFlagsVertical, Gtk.EventControllerScrollFlagsDiscrete]

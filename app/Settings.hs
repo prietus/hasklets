@@ -20,7 +20,7 @@ import GI.Pango qualified as Pango
 
 import Accounts
 import Config
-import Mpd (Server (..))
+import Mpd (Meter, Server (..))
 import Theme
 import Weather (Place (..), Source (..), geocode)
 
@@ -163,8 +163,8 @@ settingsWindow app = do
     mpdLevels <- spin 0 65535 1 0 (maybe 0 fromIntegral (svLevels (cfgMpd cfg)))
     Gtk.widgetSetTooltipText mpdLevels (Just "The port of an mpdvu running next to MPD; 0 for no VU meter")
     gridRow mgrid 7 "MPD: meter port (mpdvu, 0 = off)" mpdLevels
-    mpdMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Spectrum (mpdvu 0.2)"]
-    Gtk.dropDownSetSelected mpdMeter (if svSpectrum (cfgMpd cfg) then 1 else 0)
+    mpdMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Needles", "Needles, crossed", "History", "Spectrum", "Spectrum, mirrored", "Spectrum, curve"]
+    Gtk.dropDownSetSelected mpdMeter (fromIntegral (fromEnum (svMeter (cfgMpd cfg))))
     gridRow mgrid 10 "MPD: meter" mpdMeter
     mopidyHost <- Gtk.entryNew
     Gtk.editableSetText mopidyHost (svHost (cfgMopidy cfg))
@@ -183,8 +183,8 @@ settingsWindow app = do
     mopidyLevels <- spin 0 65535 1 0 (maybe 0 fromIntegral (svLevels (cfgMopidy cfg)))
     Gtk.widgetSetTooltipText mopidyLevels (Just "The port of a mopivu running next to Mopidy; 0 for no VU meter")
     gridRow mgrid 9 "Mopidy: meter port (mopivu, 0 = off)" mopidyLevels
-    mopidyMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Spectrum"]
-    Gtk.dropDownSetSelected mopidyMeter (if svSpectrum (cfgMopidy cfg) then 1 else 0)
+    mopidyMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Needles", "Needles, crossed", "History", "Spectrum", "Spectrum, mirrored", "Spectrum, curve"]
+    Gtk.dropDownSetSelected mopidyMeter (fromIntegral (fromEnum (svMeter (cfgMopidy cfg))))
     gridRow mgrid 11 "Mopidy: meter" mopidyMeter
 
     -- Calendars. The accounts go to their own file, not to the configuration.
@@ -281,7 +281,8 @@ settingsWindow app = do
         serverV <- T.strip <$> Gtk.editableGetText server
         -- Widgets may have been dragged while this window was open.
         onDisk <- loadConfig
-        let new =
+        let meterAt ix = toEnum (min (fromEnum (maxBound :: Meter)) (fromIntegral ix)) :: Meter
+            new =
                 Config
                     { cfgTheme = themes !! min (length themes - 1) (fromIntegral themeIx)
                     , cfgCorner = toEnum (min (fromEnum (maxBound :: Corner)) (fromIntegral cornerIx))
@@ -299,8 +300,8 @@ settingsWindow app = do
                     , cfgPlace = Place (T.unpack (T.strip nameV)) latV lonV
                     , cfgProcessRows = round rowsV
                     , cfgJournalRows = round messagesV
-                    , cfgMpd = Server mpdHostV (round mpdPortV) Nothing (round mpdQueueV) (if mpdLevelsV > 0 then Just mpdLevelsV else Nothing) (mpdMeterV == 1) False
-                    , cfgMopidy = Server mopidyHostV (round mopidyPortV) (Just (round mopidyWebV)) (round mopidyQueueV) (if mopidyLevelsV > 0 then Just mopidyLevelsV else Nothing) (mopidyMeterV == 1) mopidyGoodiesV
+                    , cfgMpd = Server mpdHostV (round mpdPortV) Nothing (round mpdQueueV) (if mpdLevelsV > 0 then Just mpdLevelsV else Nothing) (meterAt mpdMeterV) False
+                    , cfgMopidy = Server mopidyHostV (round mopidyPortV) (Just (round mopidyWebV)) (round mopidyQueueV) (if mopidyLevelsV > 0 then Just mopidyLevelsV else Nothing) (meterAt mopidyMeterV) mopidyGoodiesV
                     }
         saved <- try $ do
             saveConfig new
