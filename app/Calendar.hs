@@ -14,7 +14,7 @@ module Calendar
     ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, SomeException, evaluate, try)
+import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM, forM_)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.!=), (.:), (.:?))
 import Data.ByteString qualified as BS
@@ -373,7 +373,7 @@ resolve local today calendarColor raw = do
         pure $ case loaded of
             Right zone -> Just (name, zone)
             -- An unknown zone name: its times are read as local ones.
-            Left (_ :: SomeException) -> Nothing
+            Left (_ :: IOException) -> Nothing
     let toLocal reference wall = case reference of
             Utc _ -> utcToLocalTimeTZ local (localTimeToUTC utc wall)
             Zoned name _ | Just zone <- M.lookup name zones -> utcToLocalTimeTZ local (localTimeToUTCTZ zone wall)

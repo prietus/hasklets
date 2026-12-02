@@ -23,7 +23,7 @@ module Mpd
     ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, bracket, finally, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, bracket, finally, fromException, throwIO, try)
 import Control.Monad (filterM, forM_, forever, unless, void, when, zipWithM_)
 import Data.Aeson (Value (..), decodeStrict, encode, object, (.=))
 import Data.Aeson.Key qualified as Key
@@ -161,6 +161,18 @@ data Conn = Conn Gio.SocketConnection Gio.DataInputStream Gio.OutputStream
 noCancel :: Maybe Gio.Cancellable
 noCancel = Nothing
 
+{- | What an action gives, or what went wrong in it. Not so when the thread
+is told to stop: that goes on up, or the loops here, which carry on after
+anything that goes wrong, would never end, and every change to the
+configuration would leave the ones before still asking their server.
+-}
+attempt :: IO a -> IO (Either SomeException a)
+attempt io = do
+    result <- try io
+    case result of
+        Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+        _ -> pure result
+
 -- | Connects and reads the greeting. Reads and writes give up after a while.
 open :: Server -> IO Conn
 open sv = do
@@ -175,7 +187,7 @@ open sv = do
     pure c
 
 close :: Conn -> IO ()
-close (Conn conn _ _) = void (try (Gio.iOStreamClose conn noCancel) :: IO (Either SomeException ()))
+close (Conn conn _ _) = void (attempt (Gio.iOStreamClose conn noCancel) :: IO (Either SomeException ()))
 
 line :: Conn -> IO ByteString
 line (Conn _ input _) = do
@@ -266,7 +278,7 @@ connection is kept open; when it breaks, it is made again after a while.
 -}
 mpdLoop :: Server -> (Either String Player -> IO ()) -> IO ()
 mpdLoop sv publish = forever $ do
-    result <- try (bracket (open sv) close session)
+    result <- attempt (bracket (open sv) close session)
     case result of
         Left (_ :: SomeException) -> publish (Left ("No answer from " <> T.unpack (svHost sv)))
         Right () -> pure ()
@@ -334,7 +346,7 @@ goodies :: Server -> String -> [String] -> IO (Maybe Value)
 goodies sv route query = case svHttp sv of
     Just port | svGoodies sv -> do
         let url = "http://" <> T.unpack (svHost sv) <> ":" <> show port <> "/goodies/" <> route
-        answer <- try (readProcessWithExitCode "curl" (["-fsS", "--max-time", "6", "-G"] <> concatMap (\q -> ["--data-urlencode", q]) query <> [url]) "")
+        answer <- attempt (readProcessWithExitCode "curl" (["-fsS", "--max-time", "6", "-G"] <> concatMap (\q -> ["--data-urlencode", q]) query <> [url]) "")
         pure $ case answer of
             Right (ExitSuccess, out, _) -> decodeStrict (encodeUtf8 (T.pack out))
             Right _ -> Nothing
@@ -516,7 +528,7 @@ cover sv c file = do
             pure (bytes /= Nothing)
         Just port -> mopidyCover sv port file path
     if found
-        then fromMaybe Nothing <$> (try (GdkPixbuf.pixbufNewFromFileAtScale path 256 256 True) >>= pure . either ignore Just)
+        then fromMaybe Nothing <$> (attempt (GdkPixbuf.pixbufNewFromFileAtScale path 256 256 True) >>= pure . either ignore Just)
         else pure Nothing
   where
     ignore :: SomeException -> Maybe a
@@ -535,7 +547,7 @@ mopidyCover sv port uri path = do
                 , "params" .= object ["uris" .= [uri]]
                 ]
     answer <-
-        try $
+        attempt $
             readProcessWithExitCode
                 "curl"
                 ["-fsS", "--max-time", "8", "-H", "Content-Type: application/json", "--data-binary", "@-", base <> "/mopidy/rpc"]
@@ -545,7 +557,7 @@ mopidyCover sv port uri path = do
             | Just image <- firstImage (BC.pack out) -> do
                 -- Local covers come as a path of the same server.
                 let url = if "/" `T.isPrefixOf` image then T.pack base <> image else image
-                got <- try (readProcessWithExitCode "curl" ["-fsSL", "--max-time", "10", "-o", path, T.unpack url] "")
+                got <- attempt (readProcessWithExitCode "curl" ["-fsSL", "--max-time", "10", "-o", path, T.unpack url] "")
                 pure $ case got of
                     Right (ExitSuccess, _, _) -> True
                     Right _ -> False
@@ -566,7 +578,7 @@ mopidyCover sv port uri path = do
 -- card was showing, which is what the order refers to.
 mpdSend :: Server -> Maybe (Either String Player) -> Order -> IO ()
 mpdSend sv state order = forM_ command $ \text ->
-    void (try (bracket (open sv) close (`ask` text)) :: IO (Either SomeException (Maybe [(Text, Text)])))
+    void (attempt (bracket (open sv) close (`ask` text)) :: IO (Either SomeException (Maybe [(Text, Text)])))
   where
     player = case state of
         Just (Right p) -> Just p
@@ -606,7 +618,7 @@ UDP: an mpdvu for an MPD and a mopivu for a Mopidy, which speak the same.
 -}
 levelsLoop :: Server -> Int -> (Levels -> IO ()) -> IO ()
 levelsLoop sv port publish = forever $ do
-    _ <- try session :: IO (Either SomeException ())
+    _ <- attempt session :: IO (Either SomeException ())
     publish []
     threadDelay 5000000
   where
@@ -625,7 +637,7 @@ levelsLoop sv port publish = forever $ do
             if now - asked > 3000000
                 then now <$ Gio.socketSendTo socket (Just address) asking noCancel
                 else pure asked
-        got <- try (Gio.socketReceiveBytes socket 4096 500000 noCancel >>= GLib.bytesGetData)
+        got <- attempt (Gio.socketReceiveBytes socket 4096 500000 noCancel >>= GLib.bytesGetData)
         let shown' = case got of
                 Right (Just bytes) | Just fresh <- message bytes -> settle shown fresh
                 Right _ -> shown
