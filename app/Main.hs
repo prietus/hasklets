@@ -210,6 +210,13 @@ activate app = do
             hPutStrLn stderr ("hasklets: " <> path <> ": " <> err <> "; using the default configuration")
             pure defaultConfig
     current <- newIORef initial
+    -- GLib makes these two the first time somebody needs them, and each
+    -- needs the other: made at once from two threads (a music card that
+    -- looks up the name of its server for the meter while it connects to
+    -- it) they wait for one another for ever, and no music card ever gets
+    -- an answer. Made here, one after the other, they are there already.
+    _ <- Gio.networkMonitorGetDefault
+    _ <- Gio.proxyResolverGetDefault >>= \resolver -> Gio.proxyResolverIsSupported resolver
     teardown <- newIORef =<< build app win layered shared current initial
 
     -- When the file changes, everything is torn down and built again.
