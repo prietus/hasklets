@@ -163,7 +163,7 @@ settingsWindow app = do
     mpdLevels <- spin 0 65535 1 0 (maybe 0 fromIntegral (svLevels (cfgMpd cfg)))
     Gtk.widgetSetTooltipText mpdLevels (Just "The port of an mpdvu running next to MPD; 0 for no VU meter")
     gridRow mgrid 7 "MPD: meter port (mpdvu, 0 = off)" mpdLevels
-    mpdMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Needles", "Needles, crossed", "History", "Spectrum", "Spectrum, mirrored", "Spectrum, curve"]
+    mpdMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Needles", "Needles, crossed", "History", "Spectrum", "Spectrum, mirrored", "Spectrum, curve", "Stereo image"]
     Gtk.dropDownSetSelected mpdMeter (fromIntegral (fromEnum (svMeter (cfgMpd cfg))))
     gridRow mgrid 10 "MPD: meter" mpdMeter
     mopidyHost <- Gtk.entryNew
@@ -183,7 +183,7 @@ settingsWindow app = do
     mopidyLevels <- spin 0 65535 1 0 (maybe 0 fromIntegral (svLevels (cfgMopidy cfg)))
     Gtk.widgetSetTooltipText mopidyLevels (Just "The port of a mopivu running next to Mopidy; 0 for no VU meter")
     gridRow mgrid 9 "Mopidy: meter port (mopivu, 0 = off)" mopidyLevels
-    mopidyMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Needles", "Needles, crossed", "History", "Spectrum", "Spectrum, mirrored", "Spectrum, curve"]
+    mopidyMeter <- Gtk.dropDownNewFromStrings ["VU meter", "Needles", "Needles, crossed", "History", "Spectrum", "Spectrum, mirrored", "Spectrum, curve", "Stereo image"]
     Gtk.dropDownSetSelected mopidyMeter (fromIntegral (fromEnum (svMeter (cfgMopidy cfg))))
     gridRow mgrid 11 "Mopidy: meter" mopidyMeter
 

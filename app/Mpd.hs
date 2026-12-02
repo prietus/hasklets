@@ -47,6 +47,7 @@ import System.Directory (XdgDirectory (..), createDirectoryIfMissing, getXdgDire
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Process (readProcessWithExitCode)
+import Numeric (showFFloat)
 import Text.Read (readMaybe)
 
 import Draw
@@ -76,10 +77,11 @@ data Server = Server
 
 {- | The meters there are, in the order a click goes through them: a row of
 segments for each channel, a dial with a needle for each, one dial where the
-two needles cross, the loudness of the last seconds, and the spectrum as
-bars, as bars that grow from the middle or as a curve.
+two needles cross, the loudness of the last seconds, the spectrum as bars,
+as bars that grow from the middle or as a curve, and the stereo image: the
+left channel drawn against the right, as a goniometer does.
 -}
-data Meter = Segments | Needles | Crossed | History | Spectrum | Mirror | Curve
+data Meter = Segments | Needles | Crossed | History | Spectrum | Mirror | Curve | Scope
     deriving (Eq, Ord, Enum, Bounded)
 
 -- | What each is called in the configuration.
@@ -92,6 +94,7 @@ meterName m = case m of
     Spectrum -> "spectrum"
     Mirror -> "mirror"
     Curve -> "curve"
+    Scope -> "scope"
 
 -- | Whether it shows the bands of frequencies instead of the level of each
 -- channel, which takes an mpdvu that sends them (0.2.0).
@@ -620,9 +623,9 @@ levelsLoop sv port publish = forever $ do
         -- The server forgets who does not ask again.
         asked' <-
             if now - asked > 3000000
-                then now <$ Gio.socketSendTo socket (Just address) (if banded (svMeter sv) then "mpdvu 1 subscribe bands" else "mpdvu 1 subscribe") noCancel
+                then now <$ Gio.socketSendTo socket (Just address) asking noCancel
                 else pure asked
-        got <- try (Gio.socketReceiveBytes socket 512 500000 noCancel >>= GLib.bytesGetData)
+        got <- try (Gio.socketReceiveBytes socket 4096 500000 noCancel >>= GLib.bytesGetData)
         let shown' = case got of
                 Right (Just bytes) | Just fresh <- message bytes -> settle shown fresh
                 Right _ -> shown
@@ -630,11 +633,20 @@ levelsLoop sv port publish = forever $ do
                 Left (_ :: SomeException) -> []
         when (shown' /= shown) (publish shown')
         listen socket address asked' shown'
+    asking
+        | svMeter sv == Scope = "mpdvu 1 subscribe scope"
+        | banded (svMeter sv) = "mpdvu 1 subscribe bands"
+        | otherwise = "mpdvu 1 subscribe"
     -- "mpdvu 1 <sequence> <peak> <rms> ..." for the levels, and for the
     -- spectrum "mpdvu-bands 1 <sequence> <level> ...", each band read like
-    -- a level whose peak is itself. Only the kind that is shown counts.
+    -- a level whose peak is itself. For the stereo image, "mpdvu-scope 1
+    -- <sequence> <correlation> <left> <right> ...": the correlation goes
+    -- first, as a pair with itself, and then each frame, left and right.
+    -- Only the kind that is shown counts.
     message bytes = case BC.words bytes of
-        ("mpdvu" : "1" : _ : numbers) | not (banded (svMeter sv)) -> Just (pairs (mapMaybe (readMaybe . BC.unpack) numbers))
+        ("mpdvu-scope" : "1" : _ : alike : numbers)
+            | svMeter sv == Scope, Just c <- readMaybe (BC.unpack alike) -> Just ((c, c) : pairs (mapMaybe (readMaybe . BC.unpack) numbers))
+        ("mpdvu" : "1" : _ : numbers) | not (banded (svMeter sv)), svMeter sv /= Scope -> Just (pairs (mapMaybe (readMaybe . BC.unpack) numbers))
         ("mpdvu-bands" : "1" : _ : numbers) | banded (svMeter sv) -> Just [(v, v) | v <- mapMaybe (readMaybe . BC.unpack) numbers]
         _ -> Nothing
     pairs (peak : rms : rest) = (peak, rms) : pairs rest
@@ -644,6 +656,20 @@ levelsLoop sv port publish = forever $ do
     -- keep alive the audio and the levels it comes from, and when the card
     -- is covered and nothing draws it they would pile up without end.
     settle shown fresh
+        -- The stereo image keeps the frames of the last few messages, the
+        -- newest first, so that it leaves a trail. In front of them go the
+        -- correlation and the balance (how much louder the right channel
+        -- is than the left, in decibels, worked out from these frames),
+        -- each moving a step at a time. No frames: nothing is playing.
+        | svMeter sv == Scope = case fresh of
+            (alike, _) : frames@(_ : _) ->
+                let (alike0, balance0) = fromMaybe (alike, 0) (listToMaybe shown)
+                    power side = sum (map ((\v -> v * v) . side) frames)
+                    balance
+                        | power fst > 1e-9 && power snd > 1e-9 = max (-12) (min 12 (10 * logBase 10 (power snd / power fst)))
+                        | otherwise = balance0
+                 in worked ((alike0 + (alike - alike0) * 0.2, balance0 + (balance - balance0) * 0.08) : take scopeFrames (frames <> drop 1 shown))
+            _ -> []
         -- The history is the levels there have been, the last one at the
         -- end: the loudest peak of the channels and the RMS of them all.
         | svMeter sv == History =
@@ -659,6 +685,10 @@ levelsLoop sv port publish = forever $ do
     -- going, up as much as down.
     swing (peak0, rms0) (peak, rms) = (max peak (peak0 - 0.012), rms0 + (rms - rms0) * 0.35)
     worked levels = foldr (\(a, b) rest -> a `seq` b `seq` rest) () levels `seq` levels
+
+-- | Frames the stereo image shows at once: those of four messages.
+scopeFrames :: Int
+scopeFrames = 256
 
 -- | Bars of the spectrum.
 spectrumBars :: Int
@@ -702,6 +732,7 @@ metersTall sv = case svMeter sv of
     Segments -> 20
     Needles -> 66
     Crossed -> 74
+    Scope -> 96
     _ -> 36
 
 -- | Whether the pointer is on the meters, which a click changes for the
@@ -874,6 +905,7 @@ meterOf m = case m of
     Spectrum -> spectrum
     Mirror -> mirror
     Curve -> curve
+    Scope -> scope
 
 {- | A meter per channel (two at most), one above the other: a row of
 segments lit up to the RMS level, on a scale of decibels, and one more at the
@@ -1099,6 +1131,95 @@ history th (Rect x y w h) levels = do
     -- From 0 to 1 up the card: -40 dB at the bottom, 0 dB at the top.
     up v = y + h - (h - 1) * max 0 (min 1 (1 + 20 * logBase 10 (max 1e-6 v) / 40))
     trace values = zipWithM_ (\i v -> (if i == 0 then moveTo else lineTo) (first + step * fromIntegral (i :: Int)) (up v)) [0 ..] values
+
+{- | The stereo image, as a goniometer draws it, in the middle: each frame a
+dot, the left channel against the right, turned so that what both channels
+share goes up and down and what tells them apart goes to the sides. A voice
+in the middle is a vertical line, a wide mix a cloud, and a line lying down
+is a channel upside down. The newest frames are the brightest.
+
+At its left, how alike the channels are, from -1 to 1: below 0, on the red
+half, they cancel each other when summed to mono. At its right, the balance:
+which channel is louder and by how many decibels.
+-}
+scope :: Theme -> Rect -> Levels -> Render ()
+scope th (Rect x y w h) levels = do
+    -- The dial: a circle, the axis of each channel and those of what they
+    -- share and what tells them apart.
+    track th
+    setLineWidth 1
+    setLineCap LineCapButt
+    newPath
+    arc cx cy radius 0 (2 * pi)
+    stroke
+    forM_ [0, 1, 2, 3 :: Int] $ \i -> do
+        let a = fromIntegral i * pi / 4
+        moveTo (cx - radius * cos a) (cy - radius * sin a)
+        lineTo (cx + radius * cos a) (cy + radius * sin a)
+        stroke
+    font th FontWeightNormal 8
+    dim th
+    centered (cx - radius * 0.86) (cy - radius * 0.86 + 2) "L"
+    centered (cx + radius * 0.86) (cy - radius * 0.86 + 2) "R"
+    let frames = drop 1 levels
+        count = length frames
+    forM_ (zip [0 :: Int ..] frames) $ \(i, (left, right)) -> do
+        -- Half the sum goes up and half the difference to the right; quiet
+        -- music is drawn larger than it is, or it would be a dot.
+        let mid = (left + right) / 2
+            side = (right - left) / 2
+            far = sqrt (mid * mid + side * side)
+            gain = if far > 1e-6 then (min 1 far ** 0.6) / far else 0
+        rgba (accentColor th) (1 - 0.8 * fromIntegral i / fromIntegral (max 1 count))
+        rectangle (cx + side * gain * (radius - 2) - 0.8) (cy - mid * gain * (radius - 2) - 0.8) 1.6 1.6
+        fill
+    let (alike, balance) = fromMaybe (0, 0) (listToMaybe levels)
+        playing = not (null levels)
+        signed v = (if v < 0 then "-" else "+") <> showFFloat (Just 2) (abs v) ""
+        louder
+            | abs balance < 0.05 = "0.0 dB"
+            | otherwise = (if balance < 0 then "L " else "R ") <> showFFloat (Just 1) (abs balance) "" <> " dB"
+    gauge x "CORRELATION" (if playing then signed alike else "–") ("-1", "+1") (max (-1) (min 1 alike)) True playing
+    gauge (cx + radius + gap) "BALANCE" (if playing then louder else "–") ("L", "R") (max (-1) (min 1 (balance / 6))) False playing
+  where
+    radius = h / 2 - 2
+    cx = x + w / 2
+    cy = y + h / 2
+    gap = 12
+    -- The room at each side of the dial.
+    wide = w / 2 - radius - gap
+    -- A name, a number and a line with a mark on it, from -1 at the left
+    -- to 1 at the right, with what its two ends mean under them.
+    gauge left name value (low, high) at halves playing = do
+        let middle = left + wide / 2
+            line = cy + 16
+            run = wide / 2 - 4
+        font th FontWeightNormal 8
+        dim th
+        centered middle (cy - 20) name
+        font th FontWeightBold 15
+        rgba (accentColor th) 1
+        centered middle (cy + 2) value
+        track th
+        rectangle (middle - run) (line - 1) (2 * run) 2
+        fill
+        when halves $ do
+            -- The half where the channels work against each other.
+            rgba (critColor th) 0.6
+            rectangle (middle - run) (line - 1) run 2
+            fill
+            track th
+        rectangle (middle - 0.5) (line - 4) 1 8
+        fill
+        when playing $ do
+            rgba (accentColor th) 1
+            newPath
+            arc (middle + at * run) line 3.5 0 (2 * pi)
+            fill
+        font th FontWeightNormal 8
+        dim th
+        centered (middle - run + 3) (line + 14) low
+        centered (middle + run - 3) (line + 14) high
 
 -- | The spectrum with its bars growing from the middle, up and down.
 mirror :: Theme -> Rect -> Levels -> Render ()
