@@ -22,7 +22,7 @@
 %undefine with_haddock
 
 Name:           %{pkg_name}
-Version:        0.1.2.0
+Version:        0.1.10.0
 Release:        1%{?dist}
 Summary:        Desktop widgets for Wayland in Haskell
 
@@ -157,5 +157,8 @@ export LDFLAGS="${LDFLAGS:-%{build_ldflags}} $PWD/gtk-compat.o"
 
 
 %changelog
+* Thu Dec 03 2026 Carlos Prieto Ortiz <prietus@live.com> - 0.1.10.0-1
+- hasklets 0.1.10.0
+
 * Mon Nov 23 2026 Carlos Prieto Ortiz <prietus@live.com> - 0.1.2.0-1
 - First Fedora package
