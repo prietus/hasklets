@@ -46,6 +46,11 @@ compositor with wlr-layer-shell; made to go with
   edition, format of the audio, outputs and the queue. Click the bar to move
   in the song or a song of the queue to play it, switch shuffle and repeat,
   and turn the wheel for the volume
+* **Batteries** (`battery`, hidden by default): how much is left in the
+  battery of a laptop, with the time it has left or takes to fill, and in
+  those of the mice, keyboards, headphones and controllers that say so,
+  Bluetooth ones included, as [UPower](https://upower.freedesktop.org) knows
+  them
 * five themes: dark, light, Nord, Gruvbox and a translucent glass look
 * configured with a JSON file that is reloaded when it changes, or from a
   settings window (right-click any widget)
@@ -61,7 +66,8 @@ cabal install --installdir ~/.local/bin
 ```
 
 The first build compiles the GTK bindings and takes a while. `curl` is used
-at run time for the weather, the calendars and cover art served over HTTP.
+at run time for the weather, the calendars and cover art served over HTTP,
+and `upower` for the batteries widget.
 
 Start it from your rivermonad config:
 
@@ -101,7 +107,7 @@ configuration is kept.
 | `accent` | the theme's | a colour, `"#89b4fa"` say, in place of the theme's accent (charts and their values), to match the rest of the desktop |
 | `margin` | `24` | distance from the screen edges, in logical pixels |
 | `gap` | `14` | space between widgets |
-| `columns` | see above | columns from left to right, each a list of `weather`, `forecast`, `weather-full`, `system`, `mpris`, `disks`, `processes`, `calendar`, `journal`, `luna`, `mpd`, `mopidy`; a widget that is not listed is hidden |
+| `columns` | see above | columns from left to right, each a list of `weather`, `forecast`, `weather-full`, `system`, `mpris`, `disks`, `processes`, `calendar`, `journal`, `luna`, `mpd`, `mopidy`, `battery`; a widget that is not listed is hidden |
 | `positions` | `{}` | widgets dragged out of their column, as `{"disks": [640, 300]}`: the distance from the two edges of the corner, in logical pixels |
 | `weather.name` | `"Madrid"` | title of the weather widget |
 | `weather.latitude`, `weather.longitude` | `40.42`, `-3.70` | forecast location; sent to the weather provider |

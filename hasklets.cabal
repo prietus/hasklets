@@ -18,6 +18,7 @@ extra-doc-files:    README.md
 executable hasklets
     main-is:          Main.hs
     other-modules:    Accounts
+                      Battery
                       Calendar
                       Config
                       Disks

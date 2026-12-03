@@ -33,7 +33,7 @@ import Mpd (Meter (..), Server (..), meterName, meterNamed)
 import Theme
 import Weather (Place (..), Source (..))
 
-data WidgetKind = WeatherW | ForecastW | WeatherFullW | SystemW | MprisW | DisksW | ProcessesW | CalendarW | JournalW | LunaW | MpdW | MopidyW
+data WidgetKind = WeatherW | ForecastW | WeatherFullW | SystemW | MprisW | DisksW | ProcessesW | CalendarW | JournalW | LunaW | MpdW | MopidyW | BatteryW
     deriving (Eq, Enum, Bounded)
 
 -- | Name in the JSON file.
@@ -51,6 +51,7 @@ widgetId k = case k of
     LunaW -> "luna"
     MpdW -> "mpd"
     MopidyW -> "mopidy"
+    BatteryW -> "battery"
 
 -- | Name in the settings window.
 widgetLabel :: WidgetKind -> Text
@@ -67,6 +68,7 @@ widgetLabel k = case k of
     LunaW -> "Backups (Luna)"
     MpdW -> "Music server (MPD)"
     MopidyW -> "Music server (Mopidy)"
+    BatteryW -> "Batteries"
 
 -- | Screen corner the widgets are placed in.
 data Corner = TopLeft | TopRight | BottomLeft | BottomRight

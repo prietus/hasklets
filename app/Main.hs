@@ -33,6 +33,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Process (spawnProcess, waitForProcess)
 
 import Accounts (accountsPath)
+import Battery
 import Calendar
 import Config
 import Disks
@@ -145,6 +146,7 @@ data Shared = Shared
     , shBackups :: IORef (Maybe (Either String Backups))
     , shMpd :: IORef (Maybe (Either String Player))
     , shMopidy :: IORef (Maybe (Either String Player))
+    , shBatteries :: IORef (Maybe (Either String [Battery]))
     }
 
 newShared :: IO Shared
@@ -167,6 +169,7 @@ newShared = do
         <*> newIORef []
         <*> newIORef emptyAgenda
         <*> newIORef emptyJournal
+        <*> newIORef Nothing
         <*> newIORef Nothing
         <*> newIORef Nothing
         <*> newIORef Nothing
@@ -419,6 +422,16 @@ addWidget sh cfg desk host threads box kind = case kind of
             void . GLib.idleAdd GLib.PRIORITY_DEFAULT $ do
                 n <- (`calendarLines` agenda) <$> localNow
                 Gtk.drawingAreaSetContentHeight area (round (k * snd (calendarSize gap n)))
+                Gtk.widgetQueueDraw area
+                pure False
+    BatteryW -> do
+        -- The card height follows the batteries there are.
+        known <- batteryLines <$> readIORef (shBatteries sh)
+        area <- canvas box (batterySize gap known) (renderBattery th gap <$> readIORef (shBatteries sh))
+        background . batteryLoop $ \batteries -> do
+            writeIORef (shBatteries sh) (Just batteries)
+            void . GLib.idleAdd GLib.PRIORITY_DEFAULT $ do
+                Gtk.drawingAreaSetContentHeight area (round (k * snd (batterySize gap (batteryLines (Just batteries)))))
                 Gtk.widgetQueueDraw area
                 pure False
     MpdW -> musicCard "MPD" (cfgMpd cfg) (shMpd sh) (\turn c -> c{cfgMpd = turn (cfgMpd c)})

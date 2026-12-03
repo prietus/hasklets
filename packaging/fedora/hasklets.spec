@@ -82,6 +82,7 @@ BuildRequires:  gobject-introspection-devel
 BuildRequires:  c2hs
 
 Recommends:     curl
+Recommends:     upower
 
 %description
 hasklets draws widgets on the desktop of Wayland compositors with
