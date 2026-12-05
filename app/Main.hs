@@ -25,7 +25,7 @@ import GI.Graphene qualified as Graphene
 import GI.Gtk qualified as Gtk
 import GI.Gtk4LayerShell qualified as LS
 import System.Directory (doesFileExist)
-import System.Environment (getArgs, getExecutablePath)
+import System.Environment (getArgs, getExecutablePath, lookupEnv, setEnv)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
 import Data.Time (getZonedTime, zonedTimeToLocalTime)
@@ -60,6 +60,13 @@ main = do
 
 runWidgets :: IO ()
 runWidgets = do
+    -- Every card is painted with cairo already. Left to itself GTK then
+    -- hands each one to the graphics card as a picture, to put them together
+    -- there, which costs about twice the processor and 50 MB more memory
+    -- than putting them together with cairo too. GSK_RENDERER, when it is
+    -- set, still has the last word.
+    chosen <- lookupEnv "GSK_RENDERER"
+    when (isNothing chosen) (setEnv "GSK_RENDERER" "cairo")
     app <- Gtk.applicationNew (Just "dev.hasklets.Widgets") []
     -- If launched again, the running instance just gets another "activate".
     started <- newIORef False
