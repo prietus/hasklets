@@ -31,9 +31,10 @@ compositor with wlr-layer-shell; made to go with
   every ten minutes), and a bar with the used and total space of every
   other real filesystem
 * **Processes**: the ones using the most CPU, with their memory
-* **Calendar**: the events of the next two weeks from iCloud, Google, any
-  CalDAV server or an iCal address, and the public holidays of where you
-  live
+* **Calendar**: the month, with the holidays in red and a dot under each
+  day that has something, and what comes next under it; the events come
+  from GNOME Calendar, iCloud, Google, any CalDAV server or an iCal
+  address, and the public holidays are those of where you live
 * **Journal** (`journal`, hidden by default): what is new in the systemd
   journal, instead of the journal itself
 * **Backups** (`luna`, hidden by default): what
@@ -159,7 +160,8 @@ settings window, or by hand:
   {"provider": "icloud", "user": "me@icloud.com", "password": "abcd-efgh-ijkl-mnop"},
   {"provider": "google", "user": "me@gmail.com", "password": "abcdefghijklmnop"},
   {"provider": "caldav", "url": "https://cloud.example.org/remote.php/dav/", "user": "me", "password": "..."},
-  {"provider": "ics", "url": "https://example.org/calendar.ics"}
+  {"provider": "ics", "url": "https://example.org/calendar.ics"},
+  {"provider": "gnome"}
 ]}
 ```
 
@@ -169,14 +171,17 @@ settings window, or by hand:
 | `google` | the main calendar of the account, with an [app password](https://support.google.com/accounts/answer/185833); if Google rejects it, use the calendar's "secret address in iCal format" as an `ics` account |
 | `caldav` | every calendar of an account on any CalDAV server (Nextcloud, Fastmail, Radicale...) |
 | `ics` | a read-only iCal address; no user or password |
+| `gnome` | the calendars of GNOME Calendar that are ticked there, in their colors; they are asked to Evolution Data Server over D-Bus, so no user or password, and nothing is fetched from here |
 
 Passwords reach `curl` through its standard input, never on its command
 line. Events are fetched every ten minutes. Repeating events are expanded
 for daily, weekly, monthly and yearly rules; the rarer parts of a rule
 (`BYMONTHDAY`, `BYSETPOS`...) are ignored.
 
-The calendar also lists the public holidays of the next two weeks, with a
-dot in red, once `config.json` says where you live:
+The card shows the current month and, under it, what comes in the next
+two weeks. An event that two accounts have is listed once.
+
+The calendar also marks the public holidays, in red, once `config.json` says where you live:
 
 ```json
 "calendar": {"holidays": {

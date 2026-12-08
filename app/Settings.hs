@@ -223,8 +223,10 @@ settingsWindow app = do
                 Google -> Account kind userV (T.filter (/= ' ') passwordV) ""
                 CalDav -> Account kind userV passwordV addressV
                 IcsUrl -> Account kind "" "" addressV
+                Gnome -> Account kind "" "" ""
             complete = case kind of
                 IcsUrl -> not (T.null addressV)
+                Gnome -> True
                 CalDav -> not (any T.null [userV, passwordV, addressV])
                 _ -> not (any T.null [userV, passwordV])
         if complete

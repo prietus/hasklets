@@ -34,6 +34,9 @@ data Provider
       CalDav
     | -- | A read-only @.ics@ address; no user or password.
       IcsUrl
+    | -- | The calendars of GNOME Calendar (and of Evolution), as they are
+      -- set up there; nothing else to say.
+      Gnome
     deriving (Eq, Enum, Bounded)
 
 providerId :: Provider -> Text
@@ -42,6 +45,7 @@ providerId p = case p of
     Google -> "google"
     CalDav -> "caldav"
     IcsUrl -> "ics"
+    Gnome -> "gnome"
 
 providerLabel :: Provider -> Text
 providerLabel p = case p of
@@ -49,6 +53,7 @@ providerLabel p = case p of
     Google -> "Google"
     CalDav -> "CalDAV server"
     IcsUrl -> "iCal address (.ics)"
+    Gnome -> "GNOME Calendar"
 
 data Account = Account
     { acProvider :: Provider
@@ -61,7 +66,11 @@ data Account = Account
 
 -- | How an account is shown in lists and error messages; never the password.
 accountLabel :: Account -> Text
-accountLabel a = providerLabel (acProvider a) <> " · " <> (if T.null (acUser a) then acUrl a else acUser a)
+accountLabel a
+    | T.null whose = providerLabel (acProvider a)
+    | otherwise = providerLabel (acProvider a) <> " · " <> whose
+  where
+    whose = if T.null (acUser a) then acUrl a else acUser a
 
 instance FromJSON Account where
     parseJSON = withObject "account" $ \o -> do

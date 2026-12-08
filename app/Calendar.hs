@@ -1,7 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Agenda widget: upcoming events from CalDAV accounts (iCloud, Google, any
--- server) and iCal addresses, and the public holidays of a place.
+-- | Calendar widget: the month, with its holidays and the days that have
+-- something marked, and what comes next under it. The events come from
+-- CalDAV accounts (iCloud, Google, any server), iCal addresses and the
+-- calendars of GNOME Calendar; the public holidays, from where one lives.
 module Calendar
     ( Agenda
     , Holidays (..)
@@ -14,13 +16,16 @@ module Calendar
     ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, evaluate, try)
-import Control.Monad (forM, forM_)
+import Control.Exception (IOException, SomeException, evaluate, try)
+import Control.Monad (forM, forM_, when)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.!=), (.:), (.:?))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Either (lefts, rights)
-import Data.List (nub, sortOn)
+import Data.GI.Base.BasicTypes (GVariant)
+import Data.GI.Base.GError (GError)
+import Data.GI.Base.GVariant
+import Data.List (find, nub, nubBy, sortOn)
 import Data.Map.Strict qualified as M
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
@@ -30,6 +35,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Time
 import Data.Time.Zones (TZ, loadLocalTZ, loadSystemTZ, localTimeToUTCTZ, utcTZ, utcToLocalTimeTZ)
 import GI.Cairo.Render hiding (status)
+import GI.Gio qualified as Gio
 import Numeric (readHex)
 import System.Exit (ExitCode (..))
 import System.IO (hClose, hPutStrLn, stderr)
@@ -84,9 +90,16 @@ data Agenda = Agenda
 emptyAgenda :: Agenda
 emptyAgenda = Agenda [] [] False False [] Nothing
 
--- | Days ahead that are fetched.
+-- | Days ahead that are fetched, at least.
 horizon :: Integer
 horizon = 14
+
+-- | The days that are fetched, from the first to the one after the last:
+-- the whole of this month, for its page, and the days ahead, for the list.
+window :: Day -> (Day, Day)
+window today = (fromGregorian y m 1, max (addDays horizon today) (addGregorianMonthsClip 1 (fromGregorian y m 1)))
+  where
+    (y, m, _) = toGregorian today
 
 -- Loop ----------------------------------------------------------------------
 
@@ -117,8 +130,8 @@ refresh holidays previous = do
     let free =
             [ Event (LocalTime day midnight) (LocalTime (addDays 1 day) midnight) True name Nothing True
             | (day, name) <- sortOn fst (nub (national <> hoExtra holidays))
-            , day >= today
-            , day < addDays horizon today
+            , day >= fst (window today)
+            , day < snd (window today)
             ]
         wanted = not (T.null (hoCountry holidays) && null (hoExtra holidays))
     loaded <- loadAccounts
@@ -132,10 +145,15 @@ refresh holidays previous = do
             -- If nothing could be fetched, what was there before is better than nothing.
             pure (if null (rights results) then own previous else concat (rights results), lefts results, True)
     let errors = accountErrors <> holidayErrors
+        -- The same event from two accounts (a calendar that is also one of
+        -- GNOME's, say) is listed once.
+        same a b = (evStart a, evEnd a, evAllDay a, evTitle a) == (evStart b, evEnd b, evAllDay b, evTitle b)
+        -- A holiday that a calendar of holidays also has is listed once, as a holiday.
+        alsoHoliday e = evAllDay e && any (\h -> localDay (evStart h) == localDay (evStart e) && T.toCaseFold (evTitle h) == T.toCaseFold (evTitle e)) free
     forM_ errors $ \err -> hPutStrLn stderr ("hasklets: calendar: " <> T.unpack err)
     pure
         Agenda
-            { agEvents = events <> free
+            { agEvents = filter (not . alsoHoliday) (nubBy same events) <> free
             , agErrors = errors
             , agConfigured = anyAccount || wanted
             , agLoaded = True
@@ -154,9 +172,9 @@ instance FromJSON Holiday where
         Holiday <$> o .: "date" <*> o .: "localName" <*> o .:? "global" .!= True <*> o .:? "counties" .!= [] <*> o .:? "types" .!= []
 
 -- | The public holidays of the country, and of the region if there is one,
--- for the years the next 'horizon' days are in.
+-- for the years the days that are shown are in.
 fetchHolidays :: Holidays -> Day -> IO (Either Text [(Day, Text)])
-fetchHolidays holidays today = fmap concat . sequence <$> mapM year (nub (map yearOf [today, addDays horizon today]))
+fetchHolidays holidays today = fmap concat . sequence <$> mapM year (nub (map yearOf [fst (window today), snd (window today)]))
   where
     yearOf day = let (y, _, _) = toGregorian day in y
     year y = do
@@ -180,6 +198,7 @@ fetchAccount zone today account = case acProvider account of
     ICloud -> caldav "https://caldav.icloud.com/"
     Google -> hint <$> caldav ("https://www.google.com/calendar/dav/" <> acUser account <> "/events/")
     CalDav -> caldav (acUrl account)
+    Gnome -> gnomeCalendars zone today
     IcsUrl -> do
         -- webcal:// is just https:// under another name.
         let url = maybe (acUrl account) ("https://" <>) (T.stripPrefix "webcal://" (acUrl account))
@@ -251,13 +270,13 @@ discover auth base = do
             then Just (absolute url (text link), listToMaybe (named "calendar-color" response) >>= color . text)
             else Nothing
 
--- | The iCalendar objects of a calendar with events in the next 'horizon'
--- days. The server is asked to expand repeating events; if it does not,
+-- | The iCalendar objects of a calendar with events in the days that are
+-- shown. The server is asked to expand repeating events; if it does not,
 -- 'occurrences' does it here.
 query :: Maybe (Text, Text) -> Text -> Day -> IO (Either Text [Text])
 query auth url today = do
     let utcStamp d = T.pack (formatTime defaultTimeLocale "%Y%m%dT000000Z" d)
-        range = "start=\"" <> utcStamp (addDays (-1) today) <> "\" end=\"" <> utcStamp (addDays (horizon + 1) today) <> "\""
+        range = "start=\"" <> utcStamp (addDays (-1) (fst (window today))) <> "\" end=\"" <> utcStamp (addDays 1 (snd (window today))) <> "\""
         body =
             "<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
                 <> "<d:prop><c:calendar-data><c:expand "
@@ -309,6 +328,71 @@ statusError status = case status of
 
 decode :: BS.ByteString -> Text
 decode = TE.decodeUtf8With lenientDecode
+
+-- GNOME Calendar ------------------------------------------------------------
+
+{- | The events of the calendars of GNOME Calendar, which Evolution Data
+Server keeps and hands out over D-Bus: those that are switched on there, each
+in its color. Nothing is asked to any server from here, and no password is
+needed: GNOME has the accounts.
+-}
+gnomeCalendars :: TZ -> Day -> IO (Either Text [Event])
+gnomeCalendars zone today = do
+    result <- try (try ask)
+    pure $ case result of
+        Right (Right events) -> events
+        Right (Left (_ :: GError)) -> Left "GNOME Calendar does not answer"
+        Left (e :: SomeException) -> Left ("GNOME Calendar: " <> T.takeWhile (/= '\n') (T.pack (show e)))
+  where
+    ask = do
+        conn <- Gio.busGetSync Gio.BusTypeSession (Nothing :: Maybe Gio.Cancellable)
+        -- The names carry a number that changes with the version.
+        names <- call conn "org.freedesktop.DBus" "/org/freedesktop/DBus" "org.freedesktop.DBus" "ListActivatableNames" Nothing >>= fromGVariant
+        let service prefix = find (\n -> prefix `T.isPrefixOf` n && T.all (`elem` ['0' .. '9']) (T.drop (T.length prefix) n)) (maybe [] (\(GVariantSinglet ns) -> ns) names)
+        case (service "org.gnome.evolution.dataserver.Sources", service "org.gnome.evolution.dataserver.Calendar") of
+            (Just sources, Just factory) -> do
+                objects <- call conn sources "/org/gnome/evolution/dataserver/SourceManager" "org.freedesktop.DBus.ObjectManager" "GetManagedObjects" Nothing >>= fromGVariant
+                let managed = maybe M.empty (\(GVariantSinglet m) -> m) objects :: M.Map GVariantObjectPath (M.Map Text (M.Map Text GVariant))
+                found <- fmap concat . forM (concatMap M.elems (M.elems managed)) $ \props -> do
+                    uid <- maybe (pure Nothing) fromGVariant (M.lookup "UID" props)
+                    said <- maybe (pure Nothing) fromGVariant (M.lookup "Data" props)
+                    pure [(u, calendarOf d) | Just u <- [uid], Just d <- [said], Just _ <- [calendarOf d]]
+                events <- forM [(uid, tint) | (uid, Just tint) <- found] $ \(uid, tint) -> do
+                    params <- toGVariant (GVariantSinglet (uid :: Text))
+                    opened <- call conn factory "/org/gnome/evolution/dataserver/CalendarFactory" "org.gnome.evolution.dataserver.CalendarFactory" "OpenCalendar" (Just params) >>= fromGVariant
+                    case opened of
+                        Just (path, name) -> do
+                            let iface = "org.gnome.evolution.dataserver.Calendar"
+                            _ <- try (call conn name path iface "Open" Nothing) :: IO (Either GError GVariant)
+                            asked <- toGVariant (GVariantSinglet range)
+                            -- One calendar that does not answer does not take the others with it.
+                            answer <- try (call conn name path iface "GetObjectList" (Just asked) >>= fromGVariant) :: IO (Either GError (Maybe (GVariantSinglet [Text])))
+                            _ <- try (call conn name path iface "Close" Nothing) :: IO (Either GError GVariant)
+                            case answer of
+                                Right (Just (GVariantSinglet objects')) -> resolve zone today tint (concatMap parseIcal objects')
+                                _ -> pure []
+                        Nothing -> pure []
+                pure (Right (concat events))
+            _ -> pure (Left "Evolution Data Server is not installed")
+    call conn name path iface method params =
+        Gio.dBusConnectionCallSync conn (Just name) path iface method params Nothing [] 20000 (Nothing :: Maybe Gio.Cancellable)
+    stamp d = T.pack (formatTime defaultTimeLocale "%Y%m%dT000000Z" d)
+    range = "(occur-in-time-range? (make-time \"" <> stamp (addDays (-1) (fst (window today))) <> "\") (make-time \"" <> stamp (addDays 1 (snd (window today))) <> "\"))" :: Text
+    -- What a source says of itself is a file of sections with keys. One
+    -- with a [Calendar] section is a calendar: its color, unless it is
+    -- switched off or not ticked in GNOME Calendar.
+    calendarOf :: Text -> Maybe (Maybe RGB)
+    calendarOf said =
+        let keys = sections "" (T.lines said)
+            get section key = lookup (section, key) keys
+         in if any ((== "Calendar") . fst . fst) keys && get "Data Source" "Enabled" /= Just "false" && get "Calendar" "Selected" /= Just "false"
+                then Just (get "Calendar" "Color" >>= color)
+                else Nothing
+    sections _ [] = []
+    sections current (l : rest)
+        | Just name <- T.stripPrefix "[" (T.strip l) >>= T.stripSuffix "]" = sections name rest
+        | (key, value) <- T.breakOn "=" l, not (T.null value) = ((current, T.strip key), T.strip (T.drop 1 value)) : sections current rest
+        | otherwise = sections current rest
 
 -- HTTP ----------------------------------------------------------------------
 
@@ -365,11 +449,13 @@ http rq = do
 -- From the file to the screen -------------------------------------------------
 
 -- | Turns raw events into the ones to show: repeats expanded, times moved to
--- the system's zone, and only those touching the next 'horizon' days.
+-- the system's zone, and only those touching the days that are shown.
 resolve :: TZ -> Day -> Maybe RGB -> [RawEvent] -> IO [Event]
 resolve local today calendarColor raw = do
     zones <- fmap (M.fromList . catMaybes) . forM (nub [z | Zoned z _ <- map reStart raw]) $ \name -> do
-        loaded <- try (loadSystemTZ (T.unpack name))
+        -- GNOME writes them as "/freeassociation.sourceforge.net/Europe/Madrid".
+        let plain = if "/" `T.isPrefixOf` name then T.intercalate "/" (drop 2 (T.splitOn "/" name)) else name
+        loaded <- try (loadSystemTZ (T.unpack plain))
         pure $ case loaded of
             Right zone -> Just (name, zone)
             -- An unknown zone name: its times are read as local ones.
@@ -389,13 +475,13 @@ resolve local today calendarColor raw = do
             (_, Just d) -> d
             _ | allDay e -> nominalDay
             _ -> 0
-        windowStart = LocalTime today midnight
-        windowEnd = LocalTime (addDays horizon today) midnight
+        windowStart = LocalTime (fst (window today)) midnight
+        windowEnd = LocalTime (snd (window today)) midnight
     pure
         [ Event start end (allDay e) (if T.null (reSummary e) then "(no title)" else reSummary e) calendarColor False
         | e <- raw
         , not (reCancelled e)
-        , at <- occurrences (addDays (horizon + 1) today) e
+        , at <- occurrences (addDays 1 (snd (window today))) e
         , -- The original of a replaced occurrence is left out; the replacement stays.
         null (reRule e) || (reUid e, at) `notElem` replaced
         , let start = toLocal (reStart e) at
@@ -406,28 +492,38 @@ resolve local today calendarColor raw = do
 
 -- Drawing -------------------------------------------------------------------
 
--- | At most this many lines of text under the title.
+-- | At most this many lines of text under the month.
 maxLines :: Int
-maxLines = 8
+maxLines = 5
 
 lineH :: Double
 lineH = 22
 
--- | The card is as tall as the lines it has to show (see 'calendarLines').
+-- | Where the page of the month starts and how tall it is.
+monthY, monthH :: Double
+monthY = 40
+monthH = 168
+
+-- | The card is as tall as the month and the lines under it (see
+-- 'calendarLines').
 calendarSize :: Double -> Int -> (Double, Double)
-calendarSize gap n = (cardWidth, fitHeight gap (50 + lineH * fromIntegral (max 1 n)))
+calendarSize gap n = (cardWidth, fitHeight gap (monthY + monthH + 14 + lineH * fromIntegral (max 1 n)))
 
 data Row = DayLine String | EventLine Event | Note String | Problem Text
 
--- | How many lines the agenda takes at this time.
+-- | How many lines the list under the month takes at this time.
 calendarLines :: LocalTime -> Agenda -> Int
 calendarLines now = length . rows now
 
--- The lines under the title: the upcoming events grouped by day, or a note
+-- The lines under the month: the upcoming events grouped by day, or a note
 -- when there is nothing to list. Events that are over are left out.
 rows :: LocalTime -> Agenda -> [Row]
-rows now agenda = take (maxLines - length problems) content <> problems
+rows now agenda = whole (take (maxLines - length problems) content) <> problems
   where
+    -- A day cut off from its events says nothing.
+    whole ls = case reverse ls of
+        DayLine _ : before -> reverse before
+        _ -> ls
     today = localDay now
     upcoming = sortOn evStart [e | e <- agEvents agenda, evEnd e > now || (evEnd e == evStart e && evStart e >= now)]
     -- An event that started on an earlier day is listed under today.
@@ -441,24 +537,28 @@ rows now agenda = take (maxLines - length problems) content <> problems
     content
         | not (agLoaded agenda) = [Note "Loading…"]
         | not (agConfigured agenda) = [Note "No calendars yet", Note "Right-click to add an account"]
-        | null upcoming && null problems = [Note "No upcoming events"]
+        | null upcoming && null problems = [Note "Nothing coming up"]
         | otherwise = grouped
 
--- | @now@ is the current local time: events that are over are not shown.
+-- | @now@ is the current local time: events that are over are not listed.
 renderCalendar :: Theme -> Double -> LocalTime -> Agenda -> Render ()
 renderCalendar th gap now agenda = do
     let ls = rows now agenda
         (w, h) = calendarSize gap (length ls)
-        -- The lines spread a little over the height there is.
-        pitch = min (lineH * 1.3) ((h - 50) / fromIntegral (max 1 (length ls)))
         pad = 18
+        listY = monthY + monthH + 8
+        -- The lines spread a little over the height there is.
+        pitch = min (lineH * 1.3) ((h - listY - 6) / fromIntegral (max 1 (length ls)))
     card th (Rect 0.5 0.5 (w - 1) (h - 1))
     font th FontWeightNormal 12
     dim th
     moveTo pad 30
-    showText (formatTime defaultTimeLocale "%A, %-e %B" (localDay now))
+    showText (formatTime defaultTimeLocale "%B %Y" today)
+    rightAligned (w - pad) 30 (formatTime defaultTimeLocale "%a %-e" today)
+    month th (Rect pad monthY (w - 2 * pad) monthH) today (agEvents agenda)
+    divider th (pad, listY - 2) (w - pad, listY - 2)
     forM_ (zip [0 :: Int ..] ls) $ \(i, l) -> do
-        let y = 44 + (pitch - lineH) / 2 + pitch * fromIntegral i
+        let y = listY + (pitch - lineH) / 2 + pitch * fromIntegral i
         case l of
             DayLine s -> do
                 font th FontWeightBold 11
@@ -483,7 +583,61 @@ renderCalendar th gap now agenda = do
                 ink th
                 pangoLine th (pad + 68) (y + 1) (w - 2 * pad - 68) 13 False (evTitle e)
   where
+    today = localDay now
     time e
         | evAllDay e = "all day"
-        | localDay (evStart e) < localDay now = "now"
+        | localDay (evStart e) < today = "now"
         | otherwise = formatTime defaultTimeLocale "%H:%M" (evStart e)
+
+{- | The page of a month, its weeks from Monday to Sunday: today in a ring,
+the holidays in red, Saturdays and Sundays fainter, and under the number of
+each day that has something a dot for each calendar it is in, in its color.
+-}
+month :: Theme -> Rect -> Day -> [Event] -> Render ()
+month th (Rect x y w h) today events = do
+    font th FontWeightNormal 10
+    dim th
+    forM_ (zip [0 :: Int ..] ["M", "T", "W", "T", "F", "S", "S" :: String]) $ \(c, name) ->
+        centered (x + cell * (fromIntegral c + 0.5)) (y + 11) name
+    forM_ [1 .. gregorianMonthLength year mo] $ \d -> do
+        let day = fromGregorian year mo d
+            at = offset + d - 1
+            cx = x + cell * (fromIntegral (at `mod` 7) + 0.5)
+            base = y + 20 + pitch * fromIntegral (at `div` 7) + pitch / 2 + 2
+            free = day `elem` holidays
+            marks = take 3 (fromMaybe [] (M.lookup day busy))
+        when (day == today) $ do
+            rgba (accentColor th) 1
+            setLineWidth 1.4
+            newPath
+            arc cx (base - 4) 10.5 0 (2 * pi)
+            stroke
+        font th (if free || day == today then FontWeightBold else FontWeightNormal) 12
+        if free
+            then rgba (critColor th) 1
+            else if at `mod` 7 >= 5 then dim th else ink th
+        centered cx base (show d)
+        forM_ (zip [0 :: Int ..] marks) $ \(i, tint) -> do
+            rgba tint 1
+            newPath
+            arc (cx + 5 * (fromIntegral i - fromIntegral (length marks - 1) / 2)) (base + 5.5) 1.6 0 (2 * pi)
+            fill
+  where
+    (year, mo, _) = toGregorian today
+    first = fromGregorian year mo 1
+    -- How many days of the week before go before the first.
+    offset = (fromEnum (dayOfWeek first) + 6) `mod` 7
+    weeks = (offset + gregorianMonthLength year mo + 6) `div` 7
+    cell = w / 7
+    pitch = (h - 22) / fromIntegral weeks
+    holidays = [localDay (evStart e) | e <- events, evHoliday e]
+    -- The days each event touches; one that ends at midnight does not
+    -- touch the day that starts then.
+    busy =
+        M.fromListWith (\new old -> nub (old <> new)) $
+            [ (day, [fromMaybe (accentColor th) (evColor e)])
+            | e <- sortOn evStart events
+            , not (evHoliday e)
+            , let lastDay = if evEnd e > evStart e then localDay (addLocalTime (-1) (evEnd e)) else localDay (evStart e)
+            , day <- [localDay (evStart e) .. lastDay]
+            ]
