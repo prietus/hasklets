@@ -12,11 +12,12 @@ module Luna
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
-import Control.Monad (forM_, forever)
+import Control.Monad (forM_, forever, unless, when)
 import Data.Aeson
 import Data.Aeson.Types (Parser, parseEither)
 import Data.List (sortOn)
-import Data.Maybe (listToMaybe)
+import Data.Ord (Down (..))
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -36,14 +37,21 @@ data Backups = Backups
     , bTotal :: Double
     -- ^ Bytes in every repository; zero until Luna has measured them.
     , bLargest :: [Repo]
+    , bPlaces :: [Place]
+    -- ^ How much is kept in each place; none with a Luna that does not say.
     , bSchedules :: [Schedule]
     }
 
 data Repo = Repo
     { rName :: Text
-    , rProvider :: Text
-    -- ^ Where it is kept: "borgBase", "borgBox" or "local".
     , rBytes :: Double
+    }
+
+-- | A place where repositories are kept, and how much is in it.
+data Place = Place
+    { plName :: Text
+    , plProvider :: Text
+    , plBytes :: Double
     }
 
 data Schedule = Schedule
@@ -105,9 +113,11 @@ backups = withObject "overview" $ \o ->
         <*> o .: "archiveCount"
         <*> o .: "totalUsageBytes"
         <*> (o .: "topRepos" >>= mapM repo)
+        <*> (o .:? "byProvider" .!= [] >>= mapM place)
         <*> (o .: "schedules" >>= mapM schedule)
   where
-    repo = withObject "repository" $ \r -> Repo <$> r .: "name" <*> r .: "providerKey" <*> r .: "bytes"
+    repo = withObject "repository" $ \r -> Repo <$> r .: "name" <*> r .: "bytes"
+    place = withObject "place" $ \p -> Place <$> p .: "label" <*> p .: "providerKey" <*> p .: "bytes"
     schedule = withObject "schedule" $ \s -> do
         repository <- s .: "repoName"
         name <- s .: "scheduleName"
@@ -124,7 +134,7 @@ backups = withObject "overview" $ \o ->
 lunaSize :: (Double, Double)
 lunaSize = (cardWidth, cardWidth)
 
--- | Rows of repositories the card has room for.
+-- | Repositories the ring and its legend have room for.
 maxRepos :: Int
 maxRepos = 5
 
@@ -162,41 +172,106 @@ renderLuna th now report = do
             arc (w - pad - textExtentsXadvance ext - 9) 26 3.2 0 (2 * pi)
             fill
 
-            -- Everything that is kept, in all the repositories.
+            -- A ring with everything that is kept: a piece for each of the
+            -- largest repositories, each in a color of its own, and in grey
+            -- what the others add up to.
+            let repos = zip3 (take maxRepos (sortOn (Down . rBytes) (bLargest b))) (distinct [accentColor th, sunColor th, okColor th, warnColor th, rainColor th, critColor th, inkColor' th]) (repeat 1)
+                shown = sum [rBytes r | (r, _, _) <- repos]
+                whole = max 1 (max (bTotal b) shown)
+                rest = whole - shown
+                radius = 44
+                cx = pad + radius + 5
+                cy = 104
+                (a0, sweep, cap) = case gaugeStyle th of
+                    Arc -> (0.75 * pi, 1.5 * pi, LineCapRound)
+                    Ring -> (-0.5 * pi, 2 * pi, LineCapButt)
+                segments = [(tint, alpha, rBytes r) | (r, tint, alpha) <- repos] <> [(fst (dimColor th), 0.5, rest) | rest > 0.005 * whole]
+                piece _ [] = pure ()
+                piece from ((tint, alpha, bytes) : more) = do
+                    let to = from + sweep * bytes / whole
+                    -- A piece thinner than the gap between two still shows as a sliver.
+                    unless (bytes <= 0) $ do
+                        rgba tint alpha
+                        newPath >> arc cx cy radius from (max (from + 0.012) (to - 0.045)) >> stroke
+                    piece to more
+            setLineWidth 10
+            setLineCap cap
+            track th
+            newPath >> arc cx cy radius a0 (a0 + sweep) >> stroke
+            setLineCap LineCapButt
+            piece a0 segments
+
+            -- In the middle, all of it.
             if bTotal b > 0
                 then do
-                    font th FontWeightBold 26
+                    let (amount, unit) = break (== ' ') (humanBytes (bTotal b))
+                    font th FontWeightBold 20
                     ink th
-                    moveTo pad 66
-                    showText (humanBytes (bTotal b))
-                else do
-                    font th FontWeightNormal 12
+                    centered cx (cy + 4) amount
+                    font th FontWeightNormal 10
                     dim th
-                    moveTo pad 62
-                    showText ("Open Luna to measure the repositories" :: String)
-            font th FontWeightNormal 11
-            dim th
-            moveTo pad 84
-            showText (count (bRepos b) "repository" "repositories" <> " · " <> count (bArchives b) "archive" "archives")
+                    centered cx (cy + 18) (drop 1 unit)
+                else do
+                    font th FontWeightNormal 10
+                    dim th
+                    centered cx (cy + 4) "not measured"
 
-            -- The largest repositories, each as long as its share of the largest one.
-            let repos = take maxRepos (bLargest b)
-                largest = maximum (1 : map rBytes repos)
+            -- Next to it, which piece is which.
+            let lx = cx + radius + 18
+                lw = w - pad - lx
                 barW = w - 2 * pad
-            forM_ (zip [0 :: Int ..] repos) $ \(i, r) -> do
-                let y = 96 + 29 * fromIntegral i
-                    barY = y + 22
+                rowsH = 19 * fromIntegral (length repos)
+            forM_ (zip [0 :: Int ..] repos) $ \(i, (r, tint, alpha)) -> do
+                let ly = cy - rowsH / 2 - 2 + 19 * fromIntegral i
+                rgba tint alpha
+                newPath >> arc (lx + 4) (ly + 8) 4 0 (2 * pi) >> fill
                 ink th
-                pangoLine th pad y (barW - 80) 12.5 False (rName r)
+                pangoLine th (lx + 15) ly (lw - 15 - 58) 12 False (rName r)
                 font th FontWeightNormal 11
                 dim th
-                rightAligned (w - pad) (y + 12) (humanBytes (rBytes r))
-                setLineWidth 4
+                rightAligned (w - pad) (ly + 12) (humanBytes (rBytes r))
+            when (bTotal b <= 0 && null repos) $ do
+                font th FontWeightNormal 11
+                dim th
+                moveTo lx (cy + 4)
+                showText ("Open Luna to measure" :: String)
+
+            -- Under them, where it all is: a bar shared out between the
+            -- places, and what each one holds.
+            font th FontWeightNormal 11
+            dim th
+            moveTo pad 182
+            showText (count (bRepos b) "repository" "repositories" <> " · " <> count (bArchives b) "archive" "archives")
+            let kept = sortOn (Down . plBytes) (filter ((> 0) . plBytes) (bPlaces b))
+                all' = sum (map plBytes kept)
+                -- The places are told apart by how light they are, not by
+                -- a color, which here says which repository is which.
+                shade p = fromMaybe 0.25 (lookup (plProvider p) (zip (map plProvider kept) [0.9, 0.5, 0.28]))
+                share _ [] = pure ()
+                share from (p : more) = do
+                    let wide = (barW - 6) * plBytes p / all'
+                    rgba (inkColor' th) (shade p)
+                    -- The gap between two is what the round ends take.
+                    newPath >> moveTo from 198 >> lineTo (from + max 0.5 (wide - (if null more then 0 else 8))) 198 >> stroke
+                    share (from + wide) more
+                label _ [] = pure ()
+                label from (p : more) = do
+                    let text = T.unpack (plName p) <> " " <> humanBytes (plBytes p)
+                    rgba (inkColor' th) (shade p)
+                    newPath >> arc (from + 4) 217 3.5 0 (2 * pi) >> fill
+                    font th FontWeightNormal 11
+                    dim th
+                    moveTo (from + 13) 221
+                    showText text
+                    size <- textExtents text
+                    -- Those that do not fit are left out.
+                    let next = from + 13 + textExtentsXadvance size + 14
+                    when (next < w - pad - 60) (label next more)
+            unless (null kept) $ do
+                setLineWidth 6
                 setLineCap LineCapRound
-                track th
-                newPath >> moveTo (pad + 2) barY >> lineTo (pad + barW - 2) barY >> stroke
-                rgba (providerColor th (rProvider r)) 1
-                newPath >> moveTo (pad + 2) barY >> lineTo (pad + 2 + max 1 ((barW - 4) * rBytes r / largest)) barY >> stroke
+                share (pad + 3) kept
+                label pad (take 3 kept)
 
             -- At the bottom, the news: what is running, what failed, or what comes next.
             divider th (pad, h - 50) (w - pad, h - 50)
@@ -243,13 +318,17 @@ renderLuna th now report = do
     count 1 one _ = "1 " <> one
     count n _ many = show n <> " " <> many
 
--- | Each place a repository is kept in has its color.
-providerColor :: Theme -> Text -> RGB
-providerColor th provider = case provider of
-    "borgBase" -> accentColor th
-    "borgBox" -> rainColor th
-    "local" -> sunColor th
-    _ -> okColor th
+-- | The color of the text, without how solid it is.
+inkColor' :: Theme -> RGB
+inkColor' = fst . inkColor
+
+-- | The colors of a list that can be told from those before them: a theme
+-- may have two that are nearly the same, and the accent can be set by hand
+-- to any of the others.
+distinct :: [RGB] -> [RGB]
+distinct = foldl (\kept c -> if any (near c) kept then kept else kept <> [c]) []
+  where
+    near (r, g, b) (r', g', b') = abs (r - r') + abs (g - g') + abs (b - b') < 0.3
 
 -- | Seconds until something as short text.
 wait :: Double -> String

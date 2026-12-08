@@ -38,8 +38,9 @@ compositor with wlr-layer-shell; made to go with
   journal, instead of the journal itself
 * **Backups** (`luna`, hidden by default): what
   [Luna](https://github.com/prietus/luna) says about your Borg repositories:
-  how much they hold, the largest ones, and the backup that is running, has
-  failed or comes next. It needs Luna 0.1.3 or newer
+  how much they hold as a ring with a piece for each of the largest ones,
+  how that is shared out between the places they are kept in, and the backup
+  that is running, has failed or comes next. It needs Luna 0.1.3 or newer
 * **Music server** (`mpd` and `mopidy`, hidden by default): what an
   [MPD](https://www.musicpd.org) or a [Mopidy](https://mopidy.com) server is
   playing, asked to the server itself, so no player has to be open: cover,
