@@ -153,7 +153,7 @@ data Shared = Shared
     , shBackups :: IORef (Maybe (Either String Backups))
     , shMpd :: IORef (Maybe (Either String Player))
     , shMopidy :: IORef (Maybe (Either String Player))
-    , shBatteries :: IORef (Maybe (Either String [Battery]))
+    , shBatteries :: IORef (Maybe Charge)
     }
 
 newShared :: IO Shared

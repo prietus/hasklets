@@ -49,7 +49,10 @@ compositor with wlr-layer-shell; made to go with
   in the song or a song of the queue to play it, switch shuffle and repeat,
   and turn the wheel for the volume
 * **Batteries** (`battery`, hidden by default): how much is left in the
-  battery of a laptop, with the time it has left or takes to fill, and in
+  battery of a laptop, with the watts that go in or out of it and the time
+  it has left or takes to fill; the power the processor draws, as it
+  changes, with the power profile (on AMD processors with graphics, and on
+  Intel ones where the energy count can be read); and how much is left in
   those of the mice, keyboards, headphones and controllers that say so,
   Bluetooth ones included, as [UPower](https://upower.freedesktop.org) knows
   them
