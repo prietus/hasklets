@@ -432,13 +432,13 @@ addWidget sh cfg desk host threads box kind = case kind of
                 Gtk.widgetQueueDraw area
                 pure False
     BatteryW -> do
-        -- The card height follows the batteries there are.
-        known <- batteryLines <$> readIORef (shBatteries sh)
+        -- The card height follows what there is to show.
+        known <- readIORef (shBatteries sh)
         area <- canvas box (batterySize gap known) (renderBattery th gap <$> readIORef (shBatteries sh))
         background . batteryLoop $ \batteries -> do
             writeIORef (shBatteries sh) (Just batteries)
             void . GLib.idleAdd GLib.PRIORITY_DEFAULT $ do
-                Gtk.drawingAreaSetContentHeight area (round (k * snd (batterySize gap (batteryLines (Just batteries)))))
+                Gtk.drawingAreaSetContentHeight area (round (k * snd (batterySize gap (Just batteries))))
                 Gtk.widgetQueueDraw area
                 pure False
     MpdW -> musicCard "MPD" (cfgMpd cfg) (shMpd sh) (\turn c -> c{cfgMpd = turn (cfgMpd c)})
