@@ -15,7 +15,7 @@ module Pods
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
-import Control.Monad (forever, void)
+import Control.Monad (foldM, void)
 import Data.Aeson (Value (..), decodeStrict)
 import Data.Aeson.KeyMap qualified as KM
 import Data.Bits (shiftR, testBit, (.&.))
@@ -51,22 +51,46 @@ data Heard = Heard
     -- ^ What it broadcasts as Apple's, byte by byte.
     }
 
--- | Hands @publish@ what the connected earbuds say, every minute while
--- there are some; with none, nothing is listened for.
+{- | Hands @publish@ what the connected earbuds say. Whether some are
+connected is looked at every few seconds, which costs nothing; once they
+are, the adapter listens at once and then every minute, and what it hears
+is handed over as it comes. With none connected, nothing is listened for.
+-}
 podsLoop :: ([Pods] -> IO ()) -> IO ()
-podsLoop publish = forever $ do
-    known <- bluez
-    case [(heName d, model) | d <- known, heConnected d, Just model <- [appleModel (heModalias d)]] of
-        [] -> publish [] >> threadDelay 30000000
-        worn -> do
-            heard <- listen
-            publish (mapMaybe (\(name, model) -> readPods name model [(heSignal d, heApple d) | d <- heard]) worn)
-            threadDelay 54000000
+podsLoop publish = idle
+  where
+    idle = do
+        worn <- connected
+        if null worn then threadDelay 4000000 >> idle else wearing worn (0 :: Int)
+    -- What they said is kept through a time or two with nothing heard.
+    wearing worn missed = do
+        said <- listen worn publish
+        let missed' = if null said then missed + 1 else 0
+        if missed' >= 3 then publish [] else pure ()
+        -- Sooner again when nothing was heard, as right after connecting.
+        still <- waitFor (if null said then 8 else 54) worn
+        if still then wearing worn missed' else publish [] >> idle
+    -- Waits these seconds, unless the earbuds connected change meanwhile.
+    waitFor :: Int -> [(Text, Int)] -> IO Bool
+    waitFor left worn
+        | left <= 0 = pure True
+        | otherwise = do
+            threadDelay 4000000
+            now <- connected
+            if now == worn then waitFor (left - 4) worn else pure False
 
--- | Listens to the advertisements for six seconds and tells what BlueZ has
--- heard by then; it forgets them soon after.
-listen :: IO [Heard]
-listen = do
+-- | The earbuds made by Apple that are connected: their names and models.
+connected :: IO [(Text, Int)]
+connected = do
+    known <- bluez
+    pure [(heName d, model) | d <- known, heConnected d, Just model <- [appleModel (heModalias d)]]
+
+{- | Listens to the advertisements for six seconds, hands @publish@ what
+these earbuds say as soon as some of it is heard and again as more is, and
+tells the last of it. BlueZ forgets what it heard soon after.
+-}
+listen :: [(Text, Int)] -> ([Pods] -> IO ()) -> IO [Pods]
+listen worn publish = do
     result <- try . withFile "/dev/null" ReadWriteMode $ \nowhere -> do
         (_, _, _, scan) <-
             createProcess
@@ -75,10 +99,15 @@ listen = do
                     , std_out = UseHandle nowhere
                     , std_err = UseHandle nowhere
                     }
-        threadDelay 5000000
-        heard <- bluez
+        let hear said wait = do
+                threadDelay wait
+                heard <- bluez
+                case mapMaybe (\(name, model) -> readPods name model [(heSignal d, heApple d) | d <- heard]) worn of
+                    [] -> pure said
+                    now -> publish now >> pure now
+        said <- foldM hear [] [1200000, 1500000, 2500000]
         void (waitForProcess scan)
-        pure heard
+        pure said
     pure (either (\(_ :: IOException) -> []) id result)
 
 -- | Every device BlueZ knows of right now.

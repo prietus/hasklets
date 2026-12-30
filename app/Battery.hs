@@ -88,9 +88,16 @@ data Charge = Charge
 batteryLoop :: (Charge -> IO ()) -> IO ()
 batteryLoop publish = do
     sensor <- powerSensor
-    -- The earbuds are listened for apart: that takes seconds each time.
+    -- The earbuds are listened for apart, since that takes seconds each
+    -- time, and shown as soon as they say something else.
     pods <- newIORef []
-    void (forkIO (podsLoop (writeIORef pods)))
+    latest <- newIORef Nothing
+    void . forkIO . podsLoop $ \worn -> do
+        was <- atomicModifyIORef' pods (\old -> (worn, old))
+        shown <- readIORef latest
+        case shown of
+            Just (batteries, power) | was /= worn -> publish (Charge batteries power worn)
+            _ -> pure ()
     let go :: Int -> Either String [Battery] -> [Double] -> IO ()
         go tick known past = do
             batteries <- if tick == 0 then askUPower else pure known
@@ -104,6 +111,7 @@ batteryLoop publish = do
                             let kept = drop (length past + 1 - pastKept) past <> [watts]
                              in (Just (Power watts kept profile), kept)
                         Nothing -> (Nothing, past)
+            writeIORef latest (Just (batteries, power))
             worn <- readIORef pods
             publish (Charge batteries power worn)
             case sensor of
