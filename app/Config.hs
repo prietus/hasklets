@@ -114,6 +114,9 @@ data Config = Config
     , cfgPlace :: Place
     -- ^ Forecast location. Its coordinates are sent to api.open-meteo.com.
     , cfgProcessRows :: Int
+    , cfgBatteryUnits :: Int
+    -- ^ How tall the batteries card is, in units of the grid; 0 for as tall
+    -- as what it shows.
     , cfgJournalRows :: Int
     -- ^ Messages the journal card has room for.
     , cfgHolidays :: Holidays
@@ -129,7 +132,7 @@ instance Eq Config where
       where
         -- In whatever order they were dragged.
         positions c = Map.fromList [(widgetId k, at) | (k, at) <- cfgPositions c]
-        key c = (themeId (cfgTheme c), (cfgScale c, cfgOpacity c, cfgAccent c), cfgCorner c, cfgMargin c, cfgGap c, cfgColumns c, positions c, cfgWeatherSource c, cfgRain c, cfgPlace c, cfgProcessRows c, (cfgJournalRows c, cfgHolidays c), cfgMpd c, cfgMopidy c)
+        key c = (themeId (cfgTheme c), (cfgScale c, cfgOpacity c, cfgAccent c), cfgCorner c, cfgMargin c, cfgGap c, cfgColumns c, positions c, cfgWeatherSource c, cfgRain c, cfgPlace c, (cfgProcessRows c, cfgBatteryUnits c), (cfgJournalRows c, cfgHolidays c), cfgMpd c, cfgMopidy c)
 
 defaultConfig :: Config
 defaultConfig =
@@ -147,6 +150,7 @@ defaultConfig =
         , cfgRain = True
         , cfgPlace = Place{placeName = "Madrid", placeLat = 40.42, placeLon = -3.70}
         , cfgProcessRows = 5
+        , cfgBatteryUnits = 0
         , cfgJournalRows = 4
         , cfgHolidays = noHolidays
         , cfgMpd = Server "localhost" 6600 Nothing 1 Nothing Segments False
@@ -178,6 +182,8 @@ instance FromJSON Config where
             other -> fail ("unknown weather provider: " <> T.unpack other <> " (available: open-meteo, wtr)")
         processes <- o .:? "processes" .!= mempty
         rows <- processes .:? "rows" .!= cfgProcessRows d
+        battery <- o .:? "battery" .!= mempty
+        units <- battery .:? "units" .!= cfgBatteryUnits d
         journal <- o .:? "journal" .!= mempty
         mpd <- o .:? "mpd" .!= mempty
         mpdHost <- mpd .:? "host" .!= svHost (cfgMpd d)
@@ -230,6 +236,7 @@ instance FromJSON Config where
                 , cfgRain = rain
                 , cfgPlace = Place name (clamp (-90) 90 lat) (clamp (-180) 180 lon)
                 , cfgProcessRows = clamp 1 10 rows
+                , cfgBatteryUnits = clamp 0 8 units
                 , cfgJournalRows = clamp 1 8 messages
                 , cfgHolidays = Holidays country region (Map.toList (extra :: Map.Map Day Text))
                 , cfgMpd = Server mpdHost (clamp 1 65535 mpdPort) Nothing (clamp 1 10 mpdQueue) (if mpdLevels > 0 then Just (clamp 1 65535 mpdLevels) else Nothing) (meterNamed mpdMeter) False
@@ -289,6 +296,7 @@ encodeConfig cfg = "{\n" <> BL.intercalate ",\n" (map field [f | f@(_, v) <- fie
                         Wtr address -> ["provider" .= ("wtr" :: Text), "url" .= address]
             )
         , ("processes", object ["rows" .= cfgProcessRows cfg])
+        , ("battery", object ["units" .= cfgBatteryUnits cfg])
         , ("journal", object ["rows" .= cfgJournalRows cfg])
         ,
             ( "calendar"

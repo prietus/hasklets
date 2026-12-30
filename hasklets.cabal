@@ -29,6 +29,7 @@ executable hasklets
                       Mpd
                       Metrics
                       Mpris
+                      Pods
                       Processes
                       Settings
                       Theme

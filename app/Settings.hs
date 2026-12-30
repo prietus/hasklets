@@ -144,6 +144,12 @@ settingsWindow app = do
     rows <- spin 1 10 1 0 (fromIntegral (cfgProcessRows cfg))
     gridRow pgrid 0 "Processes shown" rows
 
+    -- Batteries.
+    heading root "Batteries"
+    bgrid <- newGrid root
+    units <- spin 0 8 1 0 (fromIntegral (cfgBatteryUnits cfg))
+    gridRow bgrid 0 "Card height, in quarters of its width (0: as what it shows)" units
+
     -- Journal.
     heading root "Journal"
     jgrid <- newGrid root
@@ -265,6 +271,7 @@ settingsWindow app = do
         latV <- Gtk.spinButtonGetValue lat
         lonV <- Gtk.spinButtonGetValue lon
         rowsV <- Gtk.spinButtonGetValue rows
+        unitsV <- Gtk.spinButtonGetValue units
         messagesV <- Gtk.spinButtonGetValue messages
         mpdHostV <- T.strip <$> Gtk.editableGetText mpdHost
         mpdPortV <- Gtk.spinButtonGetValue mpdPort
@@ -302,6 +309,7 @@ settingsWindow app = do
                     , cfgRain = rainV
                     , cfgPlace = Place (T.unpack (T.strip nameV)) latV lonV
                     , cfgProcessRows = round rowsV
+                    , cfgBatteryUnits = round unitsV
                     , cfgJournalRows = round messagesV
                     , cfgMpd = Server mpdHostV (round mpdPortV) Nothing (round mpdQueueV) (if mpdLevelsV > 0 then Just mpdLevelsV else Nothing) (meterAt mpdMeterV) False
                     , cfgMopidy = Server mopidyHostV (round mopidyPortV) (Just (round mopidyWebV)) (round mopidyQueueV) (if mopidyLevelsV > 0 then Just mopidyLevelsV else Nothing) (meterAt mopidyMeterV) mopidyGoodiesV

@@ -56,7 +56,9 @@ compositor with wlr-layer-shell; made to go with
   Intel ones where the energy count can be read); and how much is left in
   those of the mice, keyboards, headphones and controllers that say so,
   Bluetooth ones included, as [UPower](https://upower.freedesktop.org) knows
-  them
+  them; and in each earbud and the case of AirPods and Beats, which say it
+  their own way: while some are connected, the Bluetooth adapter listens to
+  what they broadcast for a few seconds every minute
 * five themes: dark, light, Nord, Gruvbox and a translucent glass look
 * configured with a JSON file that is reloaded when it changes, or from a
   settings window (right-click any widget)
@@ -73,7 +75,8 @@ cabal install --installdir ~/.local/bin
 
 The first build compiles the GTK bindings and takes a while. `curl` is used
 at run time for the weather, the calendars and cover art served over HTTP,
-and `upower` for the batteries widget.
+and `upower` for the batteries widget, with `bluetoothctl` (bluez-utils)
+and `busctl` (systemd) for the earbuds in it.
 
 Start it from your rivermonad config:
 
@@ -120,6 +123,7 @@ configuration is kept.
 | `weather.provider` | `"open-meteo"` | or `"wtr"`: a wtr server (WeatherKit) at `weather.url`, with the token of `~/.config/wtr/api_token`; it has no hourly forecast, so the widget shows the next six days instead of the next six hours |
 | `weather.rain` | `true` | rain falls over the weather cards while it rains; `false` keeps them still |
 | `processes.rows` | `5` | processes shown, 1 to 10 |
+| `battery.units` | `0` | how tall the batteries card is, in quarters of its width, 1 to 8: it then stays that tall when earbuds or a mouse come and go, and shows what fits (the figures of the laptop's battery go first). `0` makes it as tall as what it shows |
 | `journal.rows` | `4` | messages the journal card has room for, 1 to 8 |
 | `calendar.holidays` | none | the public holidays the calendar lists: see [Calendar](#calendar) |
 | `mpd.host`, `mpd.port` | `"localhost"`, `6600` | the MPD server of the `mpd` widget |

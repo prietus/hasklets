@@ -15,9 +15,9 @@ module Battery
     , parseBatteries
     ) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (IOException, try)
-import Control.Monad (foldM_, forM_, unless, when)
+import Control.Monad (foldM_, forM_, unless, void, when)
 import Data.Char (isDigit, toUpper)
 import Data.IORef
 import Data.List (sortOn)
@@ -35,6 +35,7 @@ import System.Process (CreateProcess (env), proc, readCreateProcessWithExitCode)
 import Text.Read (readMaybe)
 
 import Draw
+import Pods
 import Theme
 
 data Battery = Battery
@@ -74,16 +75,22 @@ data Power = Power
 data Charge = Charge
     { chBatteries :: Either String [Battery]
     , chPower :: Maybe Power
+    , chPods :: [Pods]
+    -- ^ The earbuds that tell of their battery their own way.
     }
 
 -- Data ----------------------------------------------------------------------
 
 -- | Asks UPower every half a minute and hands @publish@ the batteries there
 -- are, or why they cannot be known. Where the power of the processor can be
--- read, it is read every two seconds and handed over with them.
+-- read, it is read every two seconds and handed over with them, and so is
+-- what the earbuds that are connected say.
 batteryLoop :: (Charge -> IO ()) -> IO ()
 batteryLoop publish = do
     sensor <- powerSensor
+    -- The earbuds are listened for apart: that takes seconds each time.
+    pods <- newIORef []
+    void (forkIO (podsLoop (writeIORef pods)))
     let go :: Int -> Either String [Battery] -> [Double] -> IO ()
         go tick known past = do
             batteries <- if tick == 0 then askUPower else pure known
@@ -97,7 +104,8 @@ batteryLoop publish = do
                             let kept = drop (length past + 1 - pastKept) past <> [watts]
                              in (Just (Power watts kept profile), kept)
                         Nothing -> (Nothing, past)
-            publish (Charge batteries power)
+            worn <- readIORef pods
+            publish (Charge batteries power worn)
             case sensor of
                 Just _ -> threadDelay 2000000 >> go ((tick + 1) `mod` 15) batteries past'
                 Nothing -> threadDelay 30000000 >> go 0 batteries past'
@@ -243,24 +251,31 @@ parseBatteries = sortOn (\b -> (not (baOwn b), T.toLower (baName b))) . mapMaybe
 -- Drawing -------------------------------------------------------------------
 
 -- | What the card is made of, from top to bottom: the computer's own
--- battery, large; the power the processor draws; and the devices, a line each.
-data Block = Own Battery | Drawn Power | Devices [Battery]
+-- battery, large; the power the processor draws; the devices, a line each;
+-- and the earbuds, with their two sides and their case.
+data Block
+    = -- | With its figures under it, or without them where room is short.
+      Own Bool Battery
+    | Drawn Power
+    | Devices [Battery]
+    | Earbuds Pods
 
 cardBlocks :: Maybe Charge -> [Block]
 cardBlocks state = case state of
-    Just (Charge (Right batteries) power) ->
+    Just (Charge (Right batteries) power worn) ->
         let (mine, devices) = span baOwn batteries
-         in map Own mine <> processor power <> [Devices devices | not (null devices)]
-    Just (Charge (Left _) power) -> processor power
+         in map (Own True) mine <> processor power <> [Devices devices | not (null devices)] <> map Earbuds worn
+    Just (Charge (Left _) power worn) -> processor power <> map Earbuds worn
     Nothing -> []
   where
     processor = maybe [] (pure . Drawn)
 
 blockH :: Block -> Double
 blockH block = case block of
-    Own b -> if null (figures b) then 46 else 92
+    Own detailed b -> if detailed && not (null (figures b)) then 92 else 46
     Drawn _ -> 60
     Devices devices -> rowH * fromIntegral (length devices)
+    Earbuds _ -> 44
 
 rowH, blockGap, top :: Double
 rowH = 26
@@ -270,23 +285,38 @@ top = 40
 
 -- | What the blocks take, before the height is rounded up to the grid; with
 -- none of them, a line that says so.
-natural :: Maybe Charge -> Double
-natural state = case cardBlocks state of
+natural :: [Block] -> Double
+natural bs = case bs of
     [] -> 48 + rowH
-    bs -> top + sum (map blockH bs) + blockGap * fromIntegral (length bs - 1) + 10
+    _ -> top + sum (map blockH bs) + blockGap * fromIntegral (length bs - 1) + 10
 
--- | The card is as tall as what it shows.
-batterySize :: Double -> Maybe Charge -> (Double, Double)
-batterySize gap state = (cardWidth, fitHeight gap (natural state))
+{- | The card is as tall as what it shows, or as many units of the grid as
+it is told to be (0 for the first): then it does not move the cards under it
+when earbuds or a mouse come and go.
+-}
+batterySize :: Double -> Int -> Maybe Charge -> (Double, Double)
+batterySize gap units state
+    | units > 0 = (cardWidth, gridHeight gap units)
+    | otherwise = (cardWidth, fitHeight gap (natural (cardBlocks state)))
 
-renderBattery :: Theme -> Double -> Maybe Charge -> Render ()
-renderBattery th gap state = do
-    let (w, h) = batterySize gap state
+-- | The blocks that fit in a card this tall: where they do not all fit, the
+-- computer's own battery loses its figures, and then the last ones are left out.
+fitted :: Double -> [Block] -> [Block]
+fitted h bs = case filter ((<= h + 0.01) . natural) attempts of
+    fits : _ -> fits
+    [] -> take 1 brief
+  where
+    brief = [case block of Own _ b -> Own False b; _ -> block | block <- bs]
+    attempts = bs : [take n brief | n <- [length bs, length bs - 1 .. 1]]
+
+renderBattery :: Theme -> Double -> Int -> Maybe Charge -> Render ()
+renderBattery th gap units state = do
+    let (w, h) = batterySize gap units state
         pad = 18
         inner = w - 2 * pad
-        bs = cardBlocks state
+        bs = fitted h (cardBlocks state)
         -- The height left over goes between the blocks, in equal parts.
-        spare = (h - natural state) / fromIntegral (length bs + 1)
+        spare = max 0 (h - natural bs) / fromIntegral (length bs + 1)
     card th (Rect 0.5 0.5 (w - 1) (h - 1))
     font th FontWeightNormal 12
     dim th
@@ -296,14 +326,15 @@ renderBattery th gap state = do
         dim th
         pangoLine th pad 44 inner 13 False $ case state of
             Nothing -> "Loading…"
-            Just (Charge (Left problem) _) -> T.pack problem
+            Just (Charge (Left problem) _ _) -> T.pack problem
             Just _ -> "No batteries here"
     let draw y block = do
             case block of
-                Own b -> drawOwn th (Rect pad y inner (blockH block)) b
+                Own detailed b -> drawOwn th (Rect pad y inner (blockH block)) detailed b
                 Drawn power -> drawPower th (Rect pad y inner (blockH block)) power
                 Devices devices -> forM_ (zip [0 :: Int ..] devices) $ \(i, b) ->
                     device th pad (y + rowH * fromIntegral i) inner b
+                Earbuds worn -> earbuds th pad y inner worn
             pure (y + blockH block + blockGap + spare)
     foldM_ draw (top + spare) bs
 
@@ -331,8 +362,8 @@ figures b =
 
 -- | The computer's own battery: a large picture of it, how much is left,
 -- what it is doing and for how long, and its figures in tiles.
-drawOwn :: Theme -> Rect -> Battery -> Render ()
-drawOwn th (Rect x y w _) b = do
+drawOwn :: Theme -> Rect -> Bool -> Battery -> Render ()
+drawOwn th (Rect x y w _) detailed b = do
     let filled = fullness b
         cellW = 70
         tx = x + cellW + 18
@@ -372,7 +403,7 @@ drawOwn th (Rect x y w _) b = do
         size <- textExtents long
         rightAligned (x + w) (y + 36) (if textExtentsXadvance size <= x + w - amountEnd - 10 then long else short)
     -- The figures, sharing the width.
-    let shown = figures b
+    let shown = if detailed then figures b else []
         between = 8
         tileW = (w - between * fromIntegral (length shown - 1)) / fromIntegral (length shown)
     forM_ (zip [0 :: Int ..] shown) $ \(i, (label, value)) -> do
@@ -478,6 +509,25 @@ device th x y w b = do
     rightAligned (x + w - taken) (y + 16) (T.unpack (baDetail b))
     ink th
     pangoLine th (x + 32) (y + 3) (w - 32 - taken - textExtentsXadvance detailSize - 8) 13 False (baName b)
+
+-- | A pair of earbuds: their name and, under it, a picture and an amount
+-- for each side and for the case, those that are known.
+earbuds :: Theme -> Double -> Double -> Double -> Pods -> Render ()
+earbuds th x y w worn = do
+    ink th
+    pangoLine th x (y + 3) w 13 False (pdName worn)
+    let parts = [(label, at, part) | (label, at, Just part) <- [("L" :: String, 0, pdLeft worn), ("R", 80, pdRight worn), ("Case", 160, pdCase worn)]]
+    forM_ parts $ \(label, at, (percent, charging)) -> do
+        cell th (Rect (x + at) (y + 27) 22 11) (percent / 100) charging
+        font th FontWeightNormal 11
+        dim th
+        moveTo (x + at + 30) (y + 37)
+        showText label
+        size <- textExtents label
+        font th FontWeightBold 12
+        ink th
+        moveTo (x + at + 30 + textExtentsXadvance size + 5) (y + 37)
+        showText (show (round percent :: Int) <> "%")
 
 -- | The large picture of the computer's own battery, as full as it is, with
 -- a bolt while it charges.

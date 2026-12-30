@@ -12,8 +12,9 @@ depends=('gtk4' 'gtk4-layer-shell' 'cairo' 'pango' 'gdk-pixbuf2' 'glib2'
 optdepends=('curl: weather, calendars and cover art served over HTTP'
             'evolution-data-server: the calendars of GNOME Calendar'
             'inter-font: the font of most themes'
-            'systemd: the journal widget'
-            'upower: the batteries widget')
+            'systemd: the journal widget, and the earbuds in the batteries widget'
+            'upower: the batteries widget'
+            'bluez-utils: AirPods and Beats in the batteries widget')
 # hasklets is a plain program, nothing is compiled against it at run time,
 # and Arch has no packages of the GTK 4 bindings it uses (gi-gtk4,
 # gi-gtk4-layer-shell). So the Haskell libraries come from Hackage and are
