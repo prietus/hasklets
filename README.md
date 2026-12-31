@@ -22,8 +22,10 @@ compositor with wlr-layer-shell; made to go with
   chance of rain and their range of temperatures, and tiles for what it feels
   like, humidity, wind, rain, UV, pressure, visibility, clouds, sun and moon;
   the days beyond the week and the tiles need a wtr server (its `detail` view)
-* **CPU, memory and network**: two ring gauges and a minute of upload and
-  download history, read from `/proc`
+* **CPU, memory and network**: two ring gauges, with every core, the
+  temperature and the speed of the processor around the first and the swap
+  and the gigabytes in use around the second, and a minute of upload and
+  download history with its highest marked, read from `/proc` and `/sys`
 * **Media player**: cover art, title, artist, progress and previous /
   play-pause / next buttons for any MPRIS player, over D-Bus
 * **Disks**: a ring for the disk your home directory is on, split into the

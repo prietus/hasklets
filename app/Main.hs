@@ -42,6 +42,7 @@ import Journal
 import Luna
 import Mpd
 import Metrics
+import Numeric (showFFloat)
 import Mpris
 import Processes
 import Settings
@@ -91,7 +92,12 @@ historyLen = 60
 data State = State
     { stRaw :: Raw
     , stCpu :: Double
-    , stMem :: Double
+    , stCores :: [Double]
+    , stMem :: Memory
+    , stTempAt :: Maybe FilePath
+    -- ^ Where the temperature of the processor is read, if anywhere.
+    , stTemp :: Maybe Double
+    , stGHz :: Maybe Double
     , stUp :: Seq Double
     , stDown :: Seq Double
     }
@@ -99,13 +105,18 @@ data State = State
 sample :: State -> IO State
 sample st = do
     raw <- readRaw
-    mem <- readMemFraction
+    mem <- readMemory
+    temp <- maybe (pure Nothing) readCpuTemp (stTempAt st)
+    ghz <- readCpuGHz
     let r = rates (stRaw st) raw
     pure
-        State
+        st
             { stRaw = raw
             , stCpu = cpuFraction r
+            , stCores = coreFractions r
             , stMem = mem
+            , stTemp = temp
+            , stGHz = ghz
             , stUp = push (upBytesPerSec r) (stUp st)
             , stDown = push (downBytesPerSec r) (stDown st)
             }
@@ -120,8 +131,15 @@ renderSystem th st = do
         cellW = mid - pad - 8
         cellH = mid - pad - 8
     card th (Rect 0.5 0.5 (s - 1) (s - 1))
-    gauge th (Rect pad pad cellW cellH) "CPU" (stCpu st)
-    gauge th (Rect (mid + 8) pad cellW cellH) "Memory" (stMem st)
+    let mem = stMem st
+        cores = length (stCores st)
+        degrees = maybe "" (\t -> show (round t :: Int) <> " °C") (stTemp st)
+        speed = maybe "" (\g -> " · " <> showFFloat (Just 1) g " GHz") (stGHz st)
+        counted = if cores > 0 then show cores <> (if cores == 1 then " core" else " cores") <> speed else drop 3 speed
+        -- Said only while some of it is in use; its ring is always there.
+        swapped = if swapUsed mem >= 1024 * 1024 then "swap " <> humanBytes (swapUsed mem) else ""
+    gauge th (Rect pad pad cellW cellH) "CPU" degrees counted (stCpu st) (Parts (stCores st))
+    gauge th (Rect (mid + 8) pad cellW cellH) "Memory" swapped (humanBytes (memUsed mem) <> " of " <> humanBytes (memTotal mem)) (memFraction mem) (if swapTotal mem > 0 then Whole (swapUsed mem / swapTotal mem) else Bare)
     divider th (mid, pad) (mid, mid - 8)
     divider th (pad, mid) (s - pad, mid)
     divider th (mid, mid + 8) (mid, s - pad)
@@ -159,7 +177,8 @@ data Shared = Shared
 newShared :: IO Shared
 newShared = do
     raw0 <- readRaw
-    mem0 <- readMemFraction
+    mem0 <- readMemory
+    tempAt <- cpuTempSensor
     bus <- connect
     when (null bus) $
         hPutStrLn stderr "hasklets: no D-Bus session bus; the media player widget is disabled"
@@ -168,7 +187,7 @@ newShared = do
         <*> newIORef Nothing
         <*> newIORef (pure ())
         <*> newIORef False
-        <*> newIORef (State raw0 0 mem0 Seq.empty Seq.empty)
+        <*> newIORef (State raw0 0 [] mem0 tempAt Nothing Nothing Seq.empty Seq.empty)
         <*> newIORef (pure ())
         <*> pure bus
         <*> newIORef Nothing

@@ -7,6 +7,7 @@ module Draw
     , card
     , divider
     , gauge
+    , Around (..)
     , sparkTile
     , roundRect
     , font
@@ -140,21 +141,71 @@ pangoLine th x y width size bold txt = do
   where
     pangoScale = fromIntegral Pango.SCALE
 
--- | Round gauge with the value in the middle. @frac@ goes from 0 to 1.
-gauge :: Theme -> Rect -> String -> Double -> Render ()
-gauge th (Rect x y w h) title frac = do
+-- | What goes around a gauge, in a thin ring of its own.
+data Around
+    = -- | Nothing.
+      Bare
+    | -- | A part for each of these, as full as each is (0 to 1): the cores.
+      Parts [Double]
+    | -- | One more amount, from 0 to 1: the swap.
+      Whole Double
+
+{- | Round gauge with the value in the middle. @frac@ goes from 0 to 1. The
+title is at the top left and a note at the top right; a caption goes under
+the gauge, and a thin ring around it.
+-}
+gauge :: Theme -> Rect -> String -> String -> String -> Double -> Around -> Render ()
+gauge th (Rect x y w h) title note caption frac around = do
     font th FontWeightNormal 12
     dim th
     moveTo x (y + 12)
     showText title
+    font th FontWeightNormal 11
+    rightAligned (x + w) (y + 12) note
+    centered (x + w / 2) (y + h - 2) caption
 
     let cx = x + w / 2
-        cy = y + 22 + (h - 22) / 2
-        radius = min w (h - 22) / 2 - 10
+        outer = min w (h - 36) / 2 - 1.5
+        cy = y + 20 + outer + 1.5
+        radius = outer - 8
         -- Where the gauge starts, how far it goes when full, and how thick it is.
         (a0, sweep, thickness) = case gaugeStyle th of
             Arc -> (0.75 * pi, 1.5 * pi, 0.24)
             Ring -> (-0.5 * pi, 2 * pi, 0.13)
+
+    -- The thin ring around.
+    setLineWidth 3
+    case around of
+        Bare -> pure ()
+        Whole part -> do
+            setLineCap LineCapRound
+            track th
+            newPath
+            arc cx cy outer a0 (a0 + sweep)
+            stroke
+            when (part > 0.004) $ do
+                rgba (accentColor th) 1
+                newPath
+                arc cx cy outer a0 (a0 + sweep * min 1 part)
+                stroke
+        Parts parts -> do
+            setLineCap LineCapButt
+            let n = length parts
+                each = sweep / fromIntegral (max 1 n)
+                between = min 0.07 (each * 0.3)
+            forM_ (zip [0 :: Int ..] parts) $ \(i, part) -> do
+                let from = a0 + each * fromIntegral i + between / 2
+                    len = each - between
+                track th
+                newPath
+                arc cx cy outer from (from + len)
+                stroke
+                when (part > 0.02) $ do
+                    rgba (levelColor th part) 1
+                    newPath
+                    arc cx cy outer from (from + len * min 1 part)
+                    stroke
+
     setLineCap LineCapRound
     setLineWidth (radius * thickness)
     track th
@@ -196,7 +247,7 @@ sparkTile th r@(Rect x y w h) title series = do
     moveTo (x + 8 + textExtentsXadvance numExt + 3) (y + 40)
     showText unit
 
-    let top = y + 52
+    let top = y + 56
         bottom = y + h - 6
         left = x + 6
         right = x + w - 6
@@ -205,6 +256,24 @@ sparkTile th r@(Rect x y w h) title series = do
         px i = left + (right - left) * fromIntegral i / fromIntegral (max 1 (n - 1))
         py v = bottom - (bottom - top) * v / peak
         pts = zip (map px [0 :: Int ..]) (map py values)
+    -- The highest of the series, which is the top of the chart: a dashed
+    -- line there and how much it is, where the value leaves room for it.
+    when (n >= 2 && peak > 1024) $ do
+        let (peakNum, peakUnit) = humanRate peak
+            label = peakNum <> " " <> peakUnit
+        font th FontWeightNormal 9
+        size <- textExtents label
+        when (x + 8 + textExtentsXadvance numExt + 3 + 26 < x + w - 8 - textExtentsXadvance size) $ do
+            dim th
+            rightAligned (x + w - 8) (top - 3) label
+        setColor (ruleColor th)
+        setLineWidth 1
+        setDash [2, 3] 0
+        newPath
+        moveTo left (top + 0.5)
+        lineTo right (top + 0.5)
+        stroke
+        setDash [] 0
     unless (n < 2) $ do
         save
         roundRect r (tileRadius th)
