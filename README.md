@@ -6,7 +6,7 @@ compositor with wlr-layer-shell; made to go with
 [rivermonad](https://github.com/prietus/rivermonad) and
 [waymobar](https://github.com/prietus/waymobar).
 
-![hasklets on a rivermonad desktop: weather with the week ahead, the journal, processes, disks, CPU, memory and network, and the media player, under waymobar and over the bgmonad wallpaper](docs/desktop.png)
+![hasklets on a rivermonad desktop: CPU, memory and network, the batteries with the fan and a pair of AirPods, disks and the weather with the week ahead, under waymobar and over the bgmonad wallpaper](docs/desktop.png)
 
 *The meter of the music card moves to what is playing; a click on it changes it for the next one.*
 
