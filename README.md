@@ -50,6 +50,10 @@ compositor with wlr-layer-shell; made to go with
   edition, format of the audio, outputs and the queue. Click the bar to move
   in the song or a song of the queue to play it, switch shuffle and repeat,
   and turn the wheel for the volume
+* **Clock** (`clock`, hidden by default): the time and the date, half as
+  tall as the other cards, in four looks: large figures, a dial with its
+  hands, tiles as in a flip clock, or a ring each for hours, minutes and
+  seconds. A click on the card brings the next look
 * **Batteries** (`battery`, hidden by default): how much is left in the
   battery of a laptop, with the watts that go in or out of it, the time it
   has left or takes to fill, the energy it holds and how much of its
@@ -118,13 +122,14 @@ configuration is kept.
 | `accent` | the theme's | a colour, `"#89b4fa"` say, in place of the theme's accent (charts and their values), to match the rest of the desktop |
 | `margin` | `24` | distance from the screen edges, in logical pixels |
 | `gap` | `14` | space between widgets |
-| `columns` | see above | columns from left to right, each a list of `weather`, `forecast`, `weather-full`, `system`, `mpris`, `disks`, `processes`, `calendar`, `journal`, `luna`, `mpd`, `mopidy`, `battery`; a widget that is not listed is hidden |
+| `columns` | see above | columns from left to right, each a list of `weather`, `forecast`, `weather-full`, `system`, `mpris`, `disks`, `processes`, `calendar`, `journal`, `luna`, `mpd`, `mopidy`, `battery`, `clock`; a widget that is not listed is hidden |
 | `positions` | `{}` | widgets dragged out of their column, as `{"disks": [640, 300]}`: the distance from the two edges of the corner, in logical pixels |
 | `weather.name` | `"Madrid"` | title of the weather widget |
 | `weather.latitude`, `weather.longitude` | `40.42`, `-3.70` | forecast location; sent to the weather provider |
 | `weather.provider` | `"open-meteo"` | or `"wtr"`: a wtr server (WeatherKit) at `weather.url`, with the token of `~/.config/wtr/api_token`; it has no hourly forecast, so the widget shows the next six days instead of the next six hours |
 | `weather.rain` | `true` | rain falls over the weather cards while it rains; `false` keeps them still |
 | `processes.rows` | `5` | processes shown, 1 to 10 |
+| `clock.style` | `"digital"` | the look of the clock: `digital`, `analog`, `flip` or `rings`; a click on the card changes it |
 | `battery.units` | `0` | how tall the batteries card is, in quarters of its width, 1 to 8: it then stays that tall when earbuds or a mouse come and go, and shows what fits (the figures of the laptop's battery go first). `0` makes it as tall as what it shows |
 | `journal.rows` | `4` | messages the journal card has room for, 1 to 8 |
 | `calendar.holidays` | none | the public holidays the calendar lists: see [Calendar](#calendar) |

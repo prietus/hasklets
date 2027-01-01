@@ -19,6 +19,7 @@ import GI.Gtk qualified as Gtk
 import GI.Pango qualified as Pango
 
 import Accounts
+import Clock (ClockStyle)
 import Config
 import Mpd (Meter, Server (..))
 import Theme
@@ -150,6 +151,13 @@ settingsWindow app = do
     units <- spin 0 8 1 0 (fromIntegral (cfgBatteryUnits cfg))
     gridRow bgrid 0 "Card height, in quarters of its width (0: as what it shows)" units
 
+    -- Clock.
+    heading root "Clock"
+    clockGrid <- newGrid root
+    clockStyle <- Gtk.dropDownNewFromStrings ["Digital", "Analog", "Flip", "Rings"]
+    Gtk.dropDownSetSelected clockStyle (fromIntegral (fromEnum (cfgClock cfg)))
+    gridRow clockGrid 0 "Look (a click on the card brings the next)" clockStyle
+
     -- Journal.
     heading root "Journal"
     jgrid <- newGrid root
@@ -272,6 +280,7 @@ settingsWindow app = do
         lonV <- Gtk.spinButtonGetValue lon
         rowsV <- Gtk.spinButtonGetValue rows
         unitsV <- Gtk.spinButtonGetValue units
+        clockV <- Gtk.dropDownGetSelected clockStyle
         messagesV <- Gtk.spinButtonGetValue messages
         mpdHostV <- T.strip <$> Gtk.editableGetText mpdHost
         mpdPortV <- Gtk.spinButtonGetValue mpdPort
@@ -310,6 +319,7 @@ settingsWindow app = do
                     , cfgPlace = Place (T.unpack (T.strip nameV)) latV lonV
                     , cfgProcessRows = round rowsV
                     , cfgBatteryUnits = round unitsV
+                    , cfgClock = toEnum (min (fromEnum (maxBound :: ClockStyle)) (fromIntegral clockV))
                     , cfgJournalRows = round messagesV
                     , cfgMpd = Server mpdHostV (round mpdPortV) Nothing (round mpdQueueV) (if mpdLevelsV > 0 then Just mpdLevelsV else Nothing) (meterAt mpdMeterV) False
                     , cfgMopidy = Server mopidyHostV (round mopidyPortV) (Just (round mopidyWebV)) (round mopidyQueueV) (if mopidyLevelsV > 0 then Just mopidyLevelsV else Nothing) (meterAt mopidyMeterV) mopidyGoodiesV

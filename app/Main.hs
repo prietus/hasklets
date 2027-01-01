@@ -7,8 +7,8 @@
 -- a window to edit it.
 module Main (main) where
 
-import Control.Concurrent (ThreadId, forkIO, killThread)
-import Control.Monad (foldM_, forM, forM_, join, unless, void, when)
+import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
+import Control.Monad (foldM_, forM, forM_, forever, join, unless, void, when)
 import Data.Maybe (catMaybes, isJust, isNothing)
 import Data.GI.Base (touchManagedPtr)
 import Data.IORef
@@ -35,6 +35,7 @@ import System.Process (spawnProcess, waitForProcess)
 import Accounts (accountsPath)
 import Battery
 import Calendar
+import Clock
 import Config
 import Disks
 import Draw
@@ -461,6 +462,26 @@ addWidget sh cfg desk host threads box kind = case kind of
                 Gtk.drawingAreaSetContentHeight area (round (k * snd (batterySize gap units (Just batteries))))
                 Gtk.widgetQueueDraw area
                 pure False
+    ClockW -> do
+        -- The look is changed with a click, without building the card again.
+        style <- newIORef (cfgClock cfg)
+        area <- canvas box (clockSize gap) (renderClock th gap <$> readIORef style <*> (zonedTimeToLocalTime <$> getZonedTime))
+        -- Drawn again as each second starts.
+        background . forever $ do
+            now <- getPOSIXTime
+            let gone = realToFrac now - fromIntegral (floor now :: Integer) :: Double
+            threadDelay (round ((1 - gone) * 1000000) + 15000)
+            redrawLater area
+        click <- Gtk.gestureClickNew
+        void $ Gtk.onGestureClickPressed click $ \_ _ _ -> do
+            was <- readIORef style
+            let next = if was == maxBound then minBound else succ was
+                kept c = c{cfgClock = next}
+            writeIORef style next
+            Gtk.widgetQueueDraw area
+            dkChange desk kept
+            loadConfig >>= mapM_ (saveConfig . kept)
+        Gtk.widgetAddController area click
     MpdW -> musicCard "MPD" (cfgMpd cfg) (shMpd sh) (\turn c -> c{cfgMpd = turn (cfgMpd c)})
     MopidyW -> musicCard "Mopidy" (cfgMopidy cfg) (shMopidy sh) (\turn c -> c{cfgMopidy = turn (cfgMopidy c)})
     LunaW -> do
