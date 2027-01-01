@@ -61,7 +61,8 @@ compositor with wlr-layer-shell; made to go with
   has left or takes to fill, the energy it holds and how much of its
   capacity it keeps; the power the processor draws, charted as it
   changes, with the power profile (on AMD processors with graphics, and on
-  Intel ones where the energy count can be read); and how much is left in
+  Intel ones where the energy count can be read); how fast the fans turn,
+  where they say so; and how much is left in
   those of the mice, keyboards, headphones and controllers that say so,
   Bluetooth ones included, as [UPower](https://upower.freedesktop.org) knows
   them; and in each earbud and the case of AirPods and Beats, which say it

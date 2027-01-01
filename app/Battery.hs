@@ -20,7 +20,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (foldM_, forM_, unless, void, when)
 import Data.Char (isDigit, toUpper)
 import Data.IORef
-import Data.List (sortOn)
+import Data.List (intercalate, sortOn)
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -75,6 +75,8 @@ data Power = Power
 data Charge = Charge
     { chBatteries :: Either String [Battery]
     , chPower :: Maybe Power
+    , chFans :: [Double]
+    -- ^ How fast each fan turns, in turns a minute, where they say so.
     , chPods :: [Pods]
     -- ^ The earbuds that tell of their battery their own way.
     }
@@ -88,6 +90,7 @@ data Charge = Charge
 batteryLoop :: (Charge -> IO ()) -> IO ()
 batteryLoop publish = do
     sensor <- powerSensor
+    fanSensors <- fanInputs
     -- The earbuds are listened for apart, since that takes seconds each
     -- time, and shown as soon as they say something else.
     pods <- newIORef []
@@ -96,7 +99,7 @@ batteryLoop publish = do
         was <- atomicModifyIORef' pods (\old -> (worn, old))
         shown <- readIORef latest
         case shown of
-            Just (batteries, power) | was /= worn -> publish (Charge batteries power worn)
+            Just (batteries, power, fans) | was /= worn -> publish (Charge batteries power fans worn)
             _ -> pure ()
     let go :: Int -> Either String [Battery] -> [Double] -> IO ()
         go tick known past = do
@@ -111,9 +114,10 @@ batteryLoop publish = do
                             let kept = drop (length past + 1 - pastKept) past <> [watts]
                              in (Just (Power watts kept profile), kept)
                         Nothing -> (Nothing, past)
-            writeIORef latest (Just (batteries, power))
+            fans <- catMaybes <$> mapM (fmap (either (const Nothing) (readMaybe . T.unpack . T.strip)) . readText) fanSensors
+            writeIORef latest (Just (batteries, power, fans))
             worn <- readIORef pods
-            publish (Charge batteries power worn)
+            publish (Charge batteries power fans worn)
             case sensor of
                 Just _ -> threadDelay 2000000 >> go ((tick + 1) `mod` 15) batteries past'
                 Nothing -> threadDelay 30000000 >> go 0 batteries past'
@@ -122,6 +126,15 @@ batteryLoop publish = do
 -- | How many readings of the power are kept for its little chart.
 pastKept :: Int
 pastKept = 30
+
+-- | Where the speed of each fan can be read, in the sensors of the machine.
+fanInputs :: IO [FilePath]
+fanInputs = do
+    sensors <- either (const []) id <$> (try (listDirectory hwmon) :: IO (Either IOException [FilePath]))
+    files <- mapM (\d -> either (const []) (map ((hwmon <> d <> "/") <>)) <$> (try (listDirectory (hwmon <> d)) :: IO (Either IOException [FilePath]))) (sortOn id sensors)
+    pure [f | f <- concat files, let name = T.pack (reverse (takeWhile (/= '/') (reverse f))), "fan" `T.isPrefixOf` name, "_input" `T.isSuffixOf` name]
+  where
+    hwmon = "/sys/class/hwmon/"
 
 askUPower :: IO (Either String [Battery])
 askUPower = do
@@ -265,18 +278,20 @@ data Block
     = -- | With its figures under it, or without them where room is short.
       Own Bool Battery
     | Drawn Power
+    | Fans [Double]
     | Devices [Battery]
     | Earbuds Pods
 
 cardBlocks :: Maybe Charge -> [Block]
 cardBlocks state = case state of
-    Just (Charge (Right batteries) power worn) ->
+    Just (Charge (Right batteries) power fans worn) ->
         let (mine, devices) = span baOwn batteries
-         in map (Own True) mine <> processor power <> [Devices devices | not (null devices)] <> map Earbuds worn
-    Just (Charge (Left _) power worn) -> processor power <> map Earbuds worn
+         in map (Own True) mine <> processor power <> blown fans <> [Devices devices | not (null devices)] <> map Earbuds worn
+    Just (Charge (Left _) power fans worn) -> processor power <> blown fans <> map Earbuds worn
     Nothing -> []
   where
     processor = maybe [] (pure . Drawn)
+    blown fans = [Fans fans | not (null fans)]
 
 blockH :: Block -> Double
 blockH block = case block of
@@ -284,6 +299,7 @@ blockH block = case block of
     Drawn _ -> 60
     Devices devices -> rowH * fromIntegral (length devices)
     Earbuds _ -> 44
+    Fans _ -> 24
 
 rowH, blockGap, top :: Double
 rowH = 26
@@ -315,7 +331,10 @@ fitted h bs = case filter ((<= h + 0.01) . natural) attempts of
     [] -> take 1 brief
   where
     brief = [case block of Own _ b -> Own False b; _ -> block | block <- bs]
-    attempts = bs : [take n brief | n <- [length bs, length bs - 1 .. 1]]
+    -- The fans go before anything that has a battery.
+    fanless = [block | block <- brief, not (isFans block)]
+    isFans block = case block of Fans _ -> True; _ -> False
+    attempts = bs : brief : [take n fanless | n <- [length fanless, length fanless - 1 .. 1]]
 
 renderBattery :: Theme -> Double -> Int -> Maybe Charge -> Render ()
 renderBattery th gap units state = do
@@ -334,7 +353,7 @@ renderBattery th gap units state = do
         dim th
         pangoLine th pad 44 inner 13 False $ case state of
             Nothing -> "Loading…"
-            Just (Charge (Left problem) _ _) -> T.pack problem
+            Just (Charge (Left problem) _ _ _) -> T.pack problem
             Just _ -> "No batteries here"
     let draw y block = do
             case block of
@@ -343,6 +362,7 @@ renderBattery th gap units state = do
                 Devices devices -> forM_ (zip [0 :: Int ..] devices) $ \(i, b) ->
                     device th pad (y + rowH * fromIntegral i) inner b
                 Earbuds worn -> earbuds th pad y inner worn
+                Fans fans -> cooling th pad y inner fans
             pure (y + blockH block + blockGap + spare)
     foldM_ draw (top + spare) bs
 
@@ -517,6 +537,30 @@ device th x y w b = do
     rightAligned (x + w - taken) (y + 16) (T.unpack (baDetail b))
     ink th
     pangoLine th (x + 32) (y + 3) (w - 32 - taken - textExtentsXadvance detailSize - 8) 13 False (baName b)
+
+-- | The fans: a picture of one, and how fast each turns.
+cooling :: Theme -> Double -> Double -> Double -> [Double] -> Render ()
+cooling th x y w fans = do
+    let turning = any (> 0) fans
+        (cx, cy) = (x + 11, y + 12)
+    -- Three blades around a hub.
+    if turning then rgba (accentColor th) 1 else track th
+    forM_ [0, 1, 2 :: Int] $ \i -> do
+        save
+        translate cx cy
+        rotate (fromIntegral i * 2 * pi / 3)
+        newPath
+        moveTo 0 0
+        curveTo 2.5 (-2.5) 7 (-3) 6 (-7.5)
+        curveTo 2.5 (-8) (-1) (-4.5) 0 0
+        fill
+        restore
+    rgba (fst (cardFill th)) 1
+    newPath >> arc cx cy 2 0 (2 * pi) >> fill
+    ink th
+    pangoLine th (x + 32) (y + 3) (w * 0.4) 13 False (if length fans == 1 then "Fan" else "Fans")
+    font th FontWeightBold 12
+    rightAligned (x + w) (y + 16) (if turning then intercalate " · " [show (round f :: Int) | f <- fans] <> " rpm" else "off")
 
 -- | A pair of earbuds: their name and, under it, a picture and an amount
 -- for each side and for the case, those that are known.
