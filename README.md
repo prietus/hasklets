@@ -30,8 +30,10 @@ compositor with wlr-layer-shell; made to go with
   play-pause / next buttons for any MPRIS player, over D-Bus
 * **Disks**: a ring for the disk your home directory is on, split into the
   four folders or files that take the most space in it (measured with `du`
-  every ten minutes), and a bar with the used and total space of every
-  other real filesystem
+  every ten minutes); the model of the drive and how warm it is; what is
+  being read from the drives and written to them, with the last minute of
+  both as a chart; and a bar with the used and total space of every other
+  real filesystem
 * **Processes**: the ones using the most CPU, with their memory
 * **Calendar**: the month, with the holidays in red and a dot under each
   day that has something, and what comes next under it; the events come

@@ -165,7 +165,7 @@ data Shared = Shared
     -- ^ Redraws the system card, if it is visible.
     , shBus :: Maybe Gio.DBusConnection
     , shNow :: IORef (Maybe Now)
-    , shDisks :: IORef [Disk]
+    , shDisks :: IORef Disks
     , shProcs :: IORef [Proc]
     , shAgenda :: IORef Agenda
     , shJournal :: IORef Journal
@@ -192,7 +192,7 @@ newShared = do
         <*> newIORef (pure ())
         <*> pure bus
         <*> newIORef Nothing
-        <*> newIORef []
+        <*> newIORef noDisks
         <*> newIORef []
         <*> newIORef emptyAgenda
         <*> newIORef emptyJournal

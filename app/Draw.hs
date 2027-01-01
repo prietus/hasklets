@@ -21,6 +21,7 @@ module Draw
     , dim
     , track
     , humanBytes
+    , humanRate
     ) where
 
 import Control.Monad (forM_, unless, when)
